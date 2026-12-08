@@ -950,10 +950,13 @@ class Nfcsigner {
       case PublicKeyAlgorithm.rsa:
         args = {'mechanism': 'RSA_PKCS', 'dataToSign': digestInfo};
       case PublicKeyAlgorithm.ec:
-        args = {
-          'mechanism': 'ECDSA',
-          'dataToSign': SignatureVerifier.hashFromDigestInfo(digestInfo),
-        };
+        final Uint8List hash;
+        try {
+          hash = SignatureVerifier.hashFromDigestInfo(digestInfo);
+        } on FormatException catch (e) {
+          throw PlatformException(code: 'INVALID_PARAMETERS', message: e.message);
+        }
+        args = {'mechanism': 'ECDSA', 'dataToSign': hash};
       case PublicKeyAlgorithm.unknown:
         throw PlatformException(
             code: 'OPERATION_NOT_SUPPORTED', message: 'Chứng thư dùng loại khóa chưa được hỗ trợ');
@@ -1010,7 +1013,13 @@ class Nfcsigner {
         message: 'Ký qua PKCS#11 hiện chỉ hỗ trợ trên Windows',
       );
     } on FormatException catch (e) {
-      return ServiceResult.failure(status: CardStatus.invalidParameters, message: e.message);
+      // Không giải mã được phản hồi của lớp native (thường là thông báo lỗi
+      // không phải UTF-8). Lỗi dữ liệu đầu vào đã được đổi thành
+      // PlatformException(INVALID_PARAMETERS) tại chỗ phát sinh.
+      return ServiceResult.failure(
+        status: CardStatus.unknownError,
+        message: 'Token báo lỗi nhưng không đọc được nội dung lỗi (${e.message}).',
+      );
     } catch (e) {
       return ServiceResult.failure(status: CardStatus.unknownError, message: e.toString());
     }

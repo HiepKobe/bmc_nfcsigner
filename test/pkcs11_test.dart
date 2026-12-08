@@ -326,6 +326,33 @@ void main() {
       ]);
     });
 
+    test('lỗi native có message không phải UTF-8: không thành invalidParameters', () async {
+      // Envelope lỗi của StandardMethodCodec viết tay: message là "Lỗi" theo
+      // CP1258 (0xC2 không theo sau bởi byte tiếp nối) — giống chuỗi ANSI từ
+      // driver token.
+      List<int> str(List<int> b) => [7, b.length, ...b];
+      final envelope = Uint8List.fromList([
+        1,
+        ...str(utf8.encode('UNKNOWN_ERROR')),
+        ...str([0x4C, 0xC2, 0x69]),
+        0, // details = null
+      ]);
+      messenger.setMockMessageHandler('nfcsigner', (_) async => ByteData.sublistView(envelope));
+      addTearDown(() => messenger.setMockMessageHandler('nfcsigner', null));
+
+      final r = await Nfcsigner.pkcs11Sign(
+          certificate: rsaCert, pin: '1', dataToSign: CryptoUtils.createSha256DigestInfo(Uint8List(0)));
+      expect(r.status, CardStatus.unknownError);
+      expect(r.message, contains('không đọc được nội dung lỗi'));
+    });
+
+    test('DigestInfo hỏng với khóa EC vẫn là invalidParameters', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async => fail('không được gọi native'));
+      final r = await Nfcsigner.pkcs11Sign(
+          certificate: ecCert, pin: '1', dataToSign: Uint8List.fromList([1, 2, 3]));
+      expect(r.status, CardStatus.invalidParameters);
+    });
+
     test('phiên tự đóng khi không dùng', () async {
       final calls = <String>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
