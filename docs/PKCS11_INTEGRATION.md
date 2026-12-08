@@ -273,7 +273,7 @@ Các hàm PKCS#11 dùng chung `CardStatus` với nhánh APDU:
 | `communicationError` | Không thấy token, token bị rút, không tìm thấy token có serial đã chọn | "Hãy cắm USB token" rồi cho thử lại |
 | `invalidParameters` | Sai đường dẫn `.dll` hoặc `.dll` 32-bit; thiếu PIN; có nhiều token mà chưa chọn; không thấy khóa ứng với chứng thư; token đang có phiên mở; phiên đã đóng; PDF không hợp lệ | Hiện `message` |
 | `operationNotSupported` | Không phải Windows; loại khóa không hỗ trợ; token từ chối cơ chế ký | Hiện `message` |
-| `unknownError` | Lỗi khác từ driver | Hiện `message` (có mã `CKR 0x…` để tra cứu) |
+| `unknownError` | Lỗi khác từ driver: mã `CKR 0x…`; hoặc driver ném ngoại lệ, khi đó `message` bắt đầu bằng "Driver token báo lỗi khi …" kèm loại ngoại lệ | Hiện `message`. Nếu đang trong phiên, đóng phiên rồi mở lại trước khi thử tiếp |
 
 `message` đã viết bằng tiếng Việt, hiển thị thẳng cho người dùng được. Khi lỗi đến từ driver, `message` có mã `CKR 0x…`: hãy gửi kèm mã này khi báo lỗi.
 

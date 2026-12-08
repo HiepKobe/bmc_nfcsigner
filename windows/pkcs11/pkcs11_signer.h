@@ -86,6 +86,12 @@ struct SignResult {
   std::vector<uint8_t> certificate;
 };
 
+// Trả về [s] nếu là UTF-8 hợp lệ; nếu không, coi [s] là bảng mã ANSI của
+// máy (Windows: CP_ACP, ví dụ CP1258; nơi khác: Latin-1) và chuyển sang
+// UTF-8. Mọi chuỗi gửi qua kênh Flutter phải đi qua hàm này: StandardMethodCodec
+// giải mã chuỗi bằng UTF-8 chặt, một byte sai là mất cả phản hồi.
+std::string EnsureUtf8(const std::string &s);
+
 // Liệt kê các chứng thư X.509 trên mọi token đang cắm. Không cần PIN.
 std::vector<CertificateInfo> ListCertificates(const std::string &module_path);
 

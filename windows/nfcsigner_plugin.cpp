@@ -20,6 +20,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <typeinfo>
 #include <winscard.h>
 
 #ifdef HAVE_PODOFO
@@ -451,11 +452,12 @@ void CardOperation(
       throw CardError(lastErrorCode, lastErrorMsg);
 
     } catch (const CardError &e) {
-      result->Error(e.code(), e.what());
+      result->Error(e.code(), pkcs11::EnsureUtf8(e.what()));
     } catch (const std::runtime_error &e) {
-      result->Error("COMMUNICATION_ERROR", e.what());
+      // what() của ngoại lệ hệ thống/thư viện có thể theo bảng mã ANSI.
+      result->Error("COMMUNICATION_ERROR", pkcs11::EnsureUtf8(e.what()));
     } catch (const std::exception &e) {
-      result->Error("COMMUNICATION_ERROR", e.what());
+      result->Error("COMMUNICATION_ERROR", pkcs11::EnsureUtf8(e.what()));
     } catch (...) {
       result->Error("UNKNOWN_ERROR",
                     "Unknown exception during smart card operation");
@@ -1237,7 +1239,8 @@ void NfcsignerPlugin::HandleSignPdf(
           throw; // Rethrow to CardOperation so it can try next reader or report
                  // exact CardError code
         } catch (const PoDoFo::PdfError &e) {
-          std::string error_msg = std::string("PoDoFo Error: ") + e.what();
+          std::string error_msg =
+              pkcs11::EnsureUtf8(std::string("PoDoFo Error: ") + e.what());
           std::cerr << error_msg << std::endl;
           shared_result->Error("PODOFO_ERROR", error_msg);
         }
@@ -1495,6 +1498,23 @@ EncodableValue RunPkcs11(const std::string &method, const EncodableMap &a) {
   throw std::logic_error("unknown method");
 }
 
+// Mô tả thao tác cho thông báo lỗi.
+std::string Pkcs11Action(const std::string &method) {
+  if (method == "pkcs11ListCertificates")
+    return "liệt kê chứng thư";
+  if (method == "pkcs11GetTokenInfo")
+    return "đọc thông tin token";
+  if (method == "pkcs11Sign" || method == "pkcs11SessionSign")
+    return "ký số";
+  if (method == "pkcs11Decrypt" || method == "pkcs11SessionDecrypt")
+    return "giải mã";
+  if (method == "pkcs11OpenSession")
+    return "đăng nhập token";
+  if (method == "pkcs11CloseSession")
+    return "đóng phiên";
+  return method;
+}
+
 bool IsKnownPkcs11Method(const std::string &m) {
   static const char *const kMethods[] = {
       "pkcs11ListCertificates", "pkcs11GetTokenInfo",  "pkcs11Sign",
@@ -1532,12 +1552,20 @@ void HandlePkcs11Call(
         details[EncodableValue("ckr")] =
             EncodableValue(static_cast<int64_t>(e.rv()));
       }
-      shared_result->Error(e.code(), e.what(), EncodableValue(details));
+      shared_result->Error(e.code(), pkcs11::EnsureUtf8(e.what()),
+                           EncodableValue(details));
     } catch (const std::exception &e) {
-      shared_result->Error("UNKNOWN_ERROR", e.what());
+      // Thường là ngoại lệ C++ do driver token ném ra từ C_* (không đúng
+      // chuẩn PKCS#11): what() theo bảng mã ANSI, phải chuyển sang UTF-8.
+      shared_result->Error(
+          "UNKNOWN_ERROR",
+          "Driver token báo lỗi khi " + Pkcs11Action(method) + ": " +
+              pkcs11::EnsureUtf8(e.what()) + " [" +
+              pkcs11::EnsureUtf8(typeid(e).name()) + "]");
     } catch (...) {
       shared_result->Error("UNKNOWN_ERROR",
-                           "Lỗi không xác định khi dùng PKCS#11");
+                           "Driver token báo lỗi không rõ khi " +
+                               Pkcs11Action(method) + ".");
     }
   }).detach();
 }

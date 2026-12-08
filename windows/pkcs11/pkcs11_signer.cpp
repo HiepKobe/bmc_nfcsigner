@@ -31,12 +31,52 @@ std::string Hex(unsigned long v) {
   return buf;
 }
 
+// UTF-8 hợp lệ theo RFC 3629: không có chuỗi quá dài (overlong), không có
+// surrogate, không vượt U+10FFFF.
+bool IsValidUtf8(const std::string &s) {
+  const auto *p = reinterpret_cast<const unsigned char *>(s.data());
+  const size_t n = s.size();
+  size_t i = 0;
+  while (i < n) {
+    const unsigned char c = p[i];
+    size_t extra;
+    unsigned long cp;
+    if (c < 0x80) {
+      ++i;
+      continue;
+    } else if (c >= 0xC2 && c <= 0xDF) {
+      extra = 1;
+      cp = c & 0x1F;
+    } else if (c >= 0xE0 && c <= 0xEF) {
+      extra = 2;
+      cp = c & 0x0F;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+      extra = 3;
+      cp = c & 0x07;
+    } else {
+      return false;
+    }
+    if (i + extra >= n) return false;
+    for (size_t k = 1; k <= extra; ++k) {
+      if ((p[i + k] & 0xC0) != 0x80) return false;
+      cp = (cp << 6) | (p[i + k] & 0x3F);
+    }
+    if ((extra == 2 && cp < 0x800) || (extra == 3 && cp < 0x10000) ||
+        cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+      return false;
+    }
+    i += extra + 1;
+  }
+  return true;
+}
+
 // Trường chữ cố định độ dài trong CK_TOKEN_INFO được đệm bằng dấu cách.
+// Chuẩn quy định UTF-8 nhưng nhiều driver điền theo bảng mã ANSI.
 template <size_t N>
 std::string Trim(const CK_UTF8CHAR (&field)[N]) {
   size_t len = N;
   while (len > 0 && (field[len - 1] == ' ' || field[len - 1] == '\0')) --len;
-  return std::string(reinterpret_cast<const char *>(field), len);
+  return EnsureUtf8(std::string(reinterpret_cast<const char *>(field), len));
 }
 
 std::string PinRetryHint(CK_FLAGS flags) {
@@ -542,6 +582,38 @@ OpenedSession &FindSession(int64_t id) {
 
 }  // namespace
 
+std::string EnsureUtf8(const std::string &s) {
+  if (IsValidUtf8(s)) return s;
+#ifdef _WIN32
+  const int n = static_cast<int>(s.size());
+  const int wlen = MultiByteToWideChar(CP_ACP, 0, s.data(), n, nullptr, 0);
+  if (wlen > 0) {
+    std::wstring w(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_ACP, 0, s.data(), n, &w[0], wlen);
+    const int len = WideCharToMultiByte(CP_UTF8, 0, w.data(), wlen, nullptr, 0,
+                                        nullptr, nullptr);
+    if (len > 0) {
+      std::string out(static_cast<size_t>(len), '\0');
+      WideCharToMultiByte(CP_UTF8, 0, w.data(), wlen, &out[0], len, nullptr,
+                          nullptr);
+      if (IsValidUtf8(out)) return out;
+    }
+  }
+#endif
+  // Latin-1 → UTF-8: luôn ra UTF-8 hợp lệ.
+  std::string out;
+  out.reserve(s.size() * 2);
+  for (unsigned char c : s) {
+    if (c < 0x80) {
+      out += static_cast<char>(c);
+    } else {
+      out += static_cast<char>(0xC0 | (c >> 6));
+      out += static_cast<char>(0x80 | (c & 0x3F));
+    }
+  }
+  return out;
+}
+
 std::vector<CertificateInfo> ListCertificates(const std::string &module_path) {
   std::lock_guard<std::mutex> lock(GlobalMutex());
   CK_FUNCTION_LIST *fl = Module::Get(module_path).fl();
@@ -566,7 +638,7 @@ std::vector<CertificateInfo> ListCertificates(const std::string &module_path) {
         c.token = token;
         c.id = ReadBytes(fl, session.handle(), obj, CKA_ID);
         const auto label = ReadBytes(fl, session.handle(), obj, CKA_LABEL);
-        c.label.assign(label.begin(), label.end());
+        c.label = EnsureUtf8(std::string(label.begin(), label.end()));
         result.push_back(std::move(c));
       }
     } catch (const Pkcs11Error &) {

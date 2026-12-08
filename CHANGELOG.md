@@ -4,6 +4,11 @@
 * Android: log gỡ lỗi chỉ bật ở bản debuggable, ghi vào bộ nhớ riêng của app thay vì bộ nhớ ngoài; APDU được che (không còn ghi PIN, không ghi dữ liệu phản hồi). iOS/macOS: che APDU trong log DEBUG.
 
 ### Sửa lỗi
+* PKCS#11 (Windows): lỗi do driver token báo bằng bảng mã ANSI (ví dụ CP1258) làm kênh Flutter không giải mã được, khiến ứng dụng chỉ nhận `invalidParameters` / "Missing extension byte". Nay:
+  * mọi thông báo lỗi gửi về Dart (cả nhánh APDU và PoDoFo) được chuyển sang UTF-8;
+  * ngoại lệ C++ từ driver được báo là `unknownError` "Driver token báo lỗi khi <thao tác>: … [loại ngoại lệ]";
+  * nhãn token và chứng thư đọc từ token được chuyển sang UTF-8;
+  * phía Dart, phản hồi native không giải mã được trả `unknownError` thay vì `invalidParameters`.
 * `signXml`: viết lại theo đúng XML-DSig — C14N thật (inclusive và exclusive), DigestValue tính trên tài liệu, thẻ ký `SignedInfo` đã chuẩn hoá; sửa lỗi băm hai lần và lỗi tráo chữ ký với certificate. Thêm phụ thuộc `xml`.
 * `signPdf` (Android, Linux): ký đúng hash của signed attributes trong CMS thay cho hash do phía gọi truyền vào — chữ ký PDF trước đây không verify được. `pdfHashBytes` chuyển thành tuỳ chọn và bị bỏ qua.
 * `signPdf` (iOS): bản cũ chỉ vẽ hình chữ ký, không nhúng chữ ký số. Nay ký thật: PDF được cập nhật tăng dần và CMS được dựng bằng Dart, thẻ ký và trả certificate trong một lần chạm.
