@@ -18,7 +18,7 @@ namespace pkcs11 {
 namespace {
 
 // Kích thước bộ đệm chữ ký: đủ cho khóa RSA 8192 bit.
-constexpr CK_ULONG kMaxSignatureLen = 1024;
+constexpr CK_ULONG kMaxOutputLen = 1024;
 
 std::mutex &GlobalMutex() {
   static std::mutex m;
@@ -90,6 +90,8 @@ std::string PinRetryHint(CK_FLAGS flags) {
                             suffix,
                         rv);
     case CKR_DATA_LEN_RANGE:
+    case CKR_ENCRYPTED_DATA_INVALID:
+    case CKR_ENCRYPTED_DATA_LEN_RANGE:
     case CKR_ARGUMENTS_BAD:
       throw Pkcs11Error("INVALID_PARAMETERS",
                         what + " thất bại: dữ liệu không hợp lệ." + suffix, rv);
@@ -201,27 +203,61 @@ class Module {
   CK_FUNCTION_LIST *fl_ = nullptr;
 };
 
-class Session {
+// Phiên PKCS#11 dùng cho một thao tác: đăng xuất (nếu chính nó đăng nhập) và
+// đóng khi ra khỏi phạm vi.
+class ScopedSession {
  public:
-  Session(CK_FUNCTION_LIST *fl, CK_SLOT_ID slot) : fl_(fl) {
+  ScopedSession(CK_FUNCTION_LIST *fl, CK_SLOT_ID slot) : fl_(fl) {
     Check(fl_->C_OpenSession(slot, CKF_SERIAL_SESSION, nullptr, nullptr, &h_),
           "Mở phiên làm việc với token");
   }
-  ~Session() {
-    if (logged_in_) fl_->C_Logout(h_);
-    fl_->C_CloseSession(h_);
+  ~ScopedSession() {
+    if (!released_) {
+      if (logged_in_) fl_->C_Logout(h_);
+      fl_->C_CloseSession(h_);
+    }
   }
-  Session(const Session &) = delete;
-  Session &operator=(const Session &) = delete;
+  ScopedSession(const ScopedSession &) = delete;
+  ScopedSession &operator=(const ScopedSession &) = delete;
 
   CK_SESSION_HANDLE handle() const { return h_; }
-  void set_logged_in() { logged_in_ = true; }
+  void set_logged_in(bool v) { logged_in_ = v; }
+  bool logged_in() const { return logged_in_; }
+  // Chuyển quyền sở hữu phiên cho nơi khác (phiên dài).
+  CK_SESSION_HANDLE Release() {
+    released_ = true;
+    return h_;
+  }
 
  private:
   CK_FUNCTION_LIST *fl_;
   CK_SESSION_HANDLE h_ = 0;
   bool logged_in_ = false;
+  bool released_ = false;
 };
+
+// Phiên dài đang mở, theo ID trả về cho Dart.
+struct OpenedSession {
+  std::string module_path;
+  CK_FUNCTION_LIST *fl = nullptr;
+  CK_SLOT_ID slot = 0;
+  CK_SESSION_HANDLE handle = 0;
+  bool logged_in = false;
+};
+
+std::map<int64_t, OpenedSession> &Sessions() {
+  static std::map<int64_t, OpenedSession> sessions;
+  return sessions;
+}
+
+bool HasOpenSession(const std::string &module_path, CK_SLOT_ID slot) {
+  for (const auto &kv : Sessions()) {
+    if (kv.second.module_path == module_path && kv.second.slot == slot) {
+      return true;
+    }
+  }
+  return false;
+}
 
 std::vector<CK_SLOT_ID> SlotsWithToken(CK_FUNCTION_LIST *fl) {
   CK_ULONG count = 0;
@@ -235,10 +271,32 @@ std::vector<CK_SLOT_ID> SlotsWithToken(CK_FUNCTION_LIST *fl) {
   return slots;
 }
 
-CK_TOKEN_INFO TokenInfo(CK_FUNCTION_LIST *fl, CK_SLOT_ID slot) {
+CK_TOKEN_INFO ReadTokenInfo(CK_FUNCTION_LIST *fl, CK_SLOT_ID slot) {
   CK_TOKEN_INFO info = {};
   Check(fl->C_GetTokenInfo(slot, &info), "Đọc thông tin token");
   return info;
+}
+
+unsigned long Limit(CK_ULONG v) {
+  return v == CK_UNAVAILABLE_INFORMATION ? 0 : static_cast<unsigned long>(v);
+}
+
+TokenInfo ToTokenInfo(CK_SLOT_ID slot, const CK_TOKEN_INFO &info) {
+  TokenInfo t;
+  t.slot_id = slot;
+  t.label = Trim(info.label);
+  t.serial = Trim(info.serialNumber);
+  t.manufacturer = Trim(info.manufacturerID);
+  t.model = Trim(info.model);
+  t.login_required = (info.flags & CKF_LOGIN_REQUIRED) != 0;
+  t.protected_auth_path = (info.flags & CKF_PROTECTED_AUTHENTICATION_PATH) != 0;
+  t.pin_count_low = (info.flags & CKF_USER_PIN_COUNT_LOW) != 0;
+  t.pin_final_try = (info.flags & CKF_USER_PIN_FINAL_TRY) != 0;
+  t.pin_locked = (info.flags & CKF_USER_PIN_LOCKED) != 0;
+  t.pin_to_be_changed = (info.flags & CKF_USER_PIN_TO_BE_CHANGED) != 0;
+  t.min_pin_len = Limit(info.ulMinPinLen);
+  t.max_pin_len = Limit(info.ulMaxPinLen);
+  return t;
 }
 
 std::vector<CK_OBJECT_HANDLE> FindObjects(CK_FUNCTION_LIST *fl,
@@ -289,31 +347,31 @@ bool ReadUlong(CK_FUNCTION_LIST *fl, CK_SESSION_HANDLE s, CK_OBJECT_HANDLE obj,
          attr.ulValueLen == sizeof(CK_ULONG);
 }
 
-CK_SLOT_ID SelectSlot(CK_FUNCTION_LIST *fl, const SignRequest &req) {
+CK_SLOT_ID SelectSlot(CK_FUNCTION_LIST *fl, const TokenRef &ref) {
   const auto slots = SlotsWithToken(fl);
   if (slots.empty()) {
     throw Pkcs11Error("COMMUNICATION_ERROR",
                       "Không tìm thấy USB token. Hãy cắm token vào máy.");
   }
-  if (!req.token_serial.empty()) {
+  if (!ref.token_serial.empty()) {
     for (CK_SLOT_ID slot : slots) {
       CK_TOKEN_INFO info = {};
       if (fl->C_GetTokenInfo(slot, &info) == CKR_OK &&
-          Trim(info.serialNumber) == req.token_serial) {
+          Trim(info.serialNumber) == ref.token_serial) {
         return slot;
       }
     }
     throw Pkcs11Error("COMMUNICATION_ERROR",
-                      "Không tìm thấy token có số serial " + req.token_serial +
+                      "Không tìm thấy token có số serial " + ref.token_serial +
                           ". Hãy cắm đúng token.");
   }
-  if (req.has_slot_id) {
+  if (ref.has_slot_id) {
     for (CK_SLOT_ID slot : slots) {
-      if (slot == req.slot_id) return slot;
+      if (slot == ref.slot_id) return slot;
     }
     throw Pkcs11Error("COMMUNICATION_ERROR",
                       "Không tìm thấy token ở khe " +
-                          std::to_string(req.slot_id) + ".");
+                          std::to_string(ref.slot_id) + ".");
   }
   if (slots.size() > 1) {
     throw Pkcs11Error("INVALID_PARAMETERS",
@@ -322,25 +380,26 @@ CK_SLOT_ID SelectSlot(CK_FUNCTION_LIST *fl, const SignRequest &req) {
   return slots.front();
 }
 
-void Login(CK_FUNCTION_LIST *fl, Session &session, CK_SLOT_ID slot,
+// Đăng nhập. Trả về true nếu chính lần gọi này đăng nhập (cần đăng xuất).
+bool Login(CK_FUNCTION_LIST *fl, CK_SESSION_HANDLE s, CK_SLOT_ID slot,
            const std::string &pin) {
-  const CK_TOKEN_INFO info = TokenInfo(fl, slot);
+  const CK_TOKEN_INFO info = ReadTokenInfo(fl, slot);
   CK_RV rv;
   if (pin.empty()) {
     if (info.flags & CKF_PROTECTED_AUTHENTICATION_PATH) {
       // PIN được nhập trên chính thiết bị.
-      rv = fl->C_Login(session.handle(), CKU_USER, nullptr, 0);
+      rv = fl->C_Login(s, CKU_USER, nullptr, 0);
     } else if (info.flags & CKF_LOGIN_REQUIRED) {
       throw Pkcs11Error("INVALID_PARAMETERS", "Cần nhập mã PIN của token.");
     } else {
-      return;
+      return false;
     }
   } else {
     std::vector<CK_UTF8CHAR> pin_bytes(pin.begin(), pin.end());
-    rv = fl->C_Login(session.handle(), CKU_USER, pin_bytes.data(),
+    rv = fl->C_Login(s, CKU_USER, pin_bytes.data(),
                      static_cast<CK_ULONG>(pin_bytes.size()));
   }
-  if (rv == CKR_USER_ALREADY_LOGGED_IN) return;
+  if (rv == CKR_USER_ALREADY_LOGGED_IN) return false;
   if (rv != CKR_OK) {
     std::string hint;
     CK_TOKEN_INFO after = {};
@@ -349,103 +408,76 @@ void Login(CK_FUNCTION_LIST *fl, Session &session, CK_SLOT_ID slot,
     }
     Throw(rv, "Đăng nhập token", hint);
   }
-  session.set_logged_in();
+  return true;
 }
 
-}  // namespace
-
-std::vector<CertificateInfo> ListCertificates(const std::string &module_path) {
-  std::lock_guard<std::mutex> lock(GlobalMutex());
-  CK_FUNCTION_LIST *fl = Module::Get(module_path).fl();
-
-  std::vector<CertificateInfo> result;
-  for (CK_SLOT_ID slot : SlotsWithToken(fl)) {
-    // Một khe lỗi (token chưa khởi tạo, bị rút giữa chừng...) không được làm
-    // hỏng danh sách của các token khác.
-    try {
-      const CK_TOKEN_INFO info = TokenInfo(fl, slot);
-      Session session(fl, slot);
-
-      CK_OBJECT_CLASS cls = CKO_CERTIFICATE;
-      CK_CERTIFICATE_TYPE type = CKC_X_509;
-      auto certs = FindObjects(fl, session.handle(),
-                               {{CKA_CLASS, &cls, sizeof(cls)},
-                                {CKA_CERTIFICATE_TYPE, &type, sizeof(type)}});
-      for (CK_OBJECT_HANDLE obj : certs) {
-        CertificateInfo c;
-        c.der = ReadBytes(fl, session.handle(), obj, CKA_VALUE);
-        if (c.der.empty()) continue;
-        c.slot_id = slot;
-        c.token_label = Trim(info.label);
-        c.token_serial = Trim(info.serialNumber);
-        c.token_manufacturer = Trim(info.manufacturerID);
-        c.token_model = Trim(info.model);
-        c.protected_auth_path =
-            (info.flags & CKF_PROTECTED_AUTHENTICATION_PATH) != 0;
-        c.id = ReadBytes(fl, session.handle(), obj, CKA_ID);
-        const auto label = ReadBytes(fl, session.handle(), obj, CKA_LABEL);
-        c.label.assign(label.begin(), label.end());
-        result.push_back(std::move(c));
-      }
-    } catch (const Pkcs11Error &) {
-      continue;
-    }
-  }
-  return result;
-}
-
-SignResult Sign(const SignRequest &req) {
-  if (req.data.empty()) {
-    throw Pkcs11Error("INVALID_PARAMETERS", "Dữ liệu cần ký đang rỗng.");
-  }
-  std::lock_guard<std::mutex> lock(GlobalMutex());
-  CK_FUNCTION_LIST *fl = Module::Get(req.module_path).fl();
-
-  const CK_SLOT_ID slot = SelectSlot(fl, req);
-  Session session(fl, slot);
-  const CK_SESSION_HANDLE s = session.handle();
-  Login(fl, session, slot, req.pin);
-
+// Tìm khóa bí mật theo CKA_ID và kiểm tra loại khóa hợp với cơ chế.
+// Trả về handle; *key_id được điền CKA_ID thật của khóa nếu ban đầu rỗng.
+CK_OBJECT_HANDLE FindKey(CK_FUNCTION_LIST *fl, CK_SESSION_HANDLE s,
+                         std::vector<uint8_t> *key_id, Mechanism mech) {
   // Khóa bí mật thường là đối tượng private: chỉ tìm được sau khi đăng nhập.
   CK_OBJECT_CLASS key_class = CKO_PRIVATE_KEY;
   std::vector<CK_ATTRIBUTE> templ = {
       {CKA_CLASS, &key_class, sizeof(key_class)}};
-  std::vector<uint8_t> key_id = req.key_id;
-  if (!key_id.empty()) {
+  if (!key_id->empty()) {
     templ.push_back(
-        {CKA_ID, key_id.data(), static_cast<CK_ULONG>(key_id.size())});
+        {CKA_ID, key_id->data(), static_cast<CK_ULONG>(key_id->size())});
   }
   const auto keys = FindObjects(fl, s, templ);
   if (keys.empty()) {
     throw Pkcs11Error("INVALID_PARAMETERS",
-                      key_id.empty()
+                      key_id->empty()
                           ? "Không tìm thấy khóa bí mật nào trên token."
                           : "Không tìm thấy khóa bí mật ứng với chứng thư đã "
                             "chọn.");
   }
-  if (keys.size() > 1 && key_id.empty()) {
+  if (keys.size() > 1 && key_id->empty()) {
     throw Pkcs11Error("INVALID_PARAMETERS",
                       "Token có nhiều khóa: hãy chọn chứng thư cần dùng.");
   }
   const CK_OBJECT_HANDLE key = keys.front();
 
   CK_KEY_TYPE key_type = 0;
-  if (ReadUlong(fl, s, key, CKA_KEY_TYPE, &key_type) && key_type != CKK_RSA) {
-    throw Pkcs11Error("OPERATION_NOT_SUPPORTED",
-                      "Khóa trên token không phải RSA: hiện chỉ hỗ trợ ký RSA.");
+  if (ReadUlong(fl, s, key, CKA_KEY_TYPE, &key_type)) {
+    const CK_KEY_TYPE want = mech == Mechanism::kEcdsa ? CKK_EC : CKK_RSA;
+    if (key_type != want) {
+      throw Pkcs11Error(
+          "OPERATION_NOT_SUPPORTED",
+          key_type == CKK_RSA   ? "Khóa trên token là RSA, không dùng được ECDSA."
+          : key_type == CKK_EC ? "Khóa trên token là EC: thao tác này cần khóa RSA."
+                               : "Loại khóa trên token chưa được hỗ trợ.");
+    }
   }
-  if (key_id.empty()) key_id = ReadBytes(fl, s, key, CKA_ID);
+  if (key_id->empty()) *key_id = ReadBytes(fl, s, key, CKA_ID);
+  return key;
+}
 
-  CK_MECHANISM mech = {CKM_RSA_PKCS, nullptr, 0};
+CK_MECHANISM ToMechanism(Mechanism m) {
+  return {m == Mechanism::kEcdsa ? CKM_ECDSA : CKM_RSA_PKCS, nullptr, 0};
+}
+
+void CheckData(const KeyOperation &op, const char *what) {
+  if (op.data.empty()) {
+    throw Pkcs11Error("INVALID_PARAMETERS",
+                      std::string("Dữ liệu cần ") + what + " đang rỗng.");
+  }
+}
+
+SignResult SignWith(CK_FUNCTION_LIST *fl, CK_SESSION_HANDLE s,
+                    const KeyOperation &op) {
+  std::vector<uint8_t> key_id = op.key_id;
+  const CK_OBJECT_HANDLE key = FindKey(fl, s, &key_id, op.mechanism);
+
+  CK_MECHANISM mech = ToMechanism(op.mechanism);
   Check(fl->C_SignInit(s, &mech, key), "Khởi tạo ký");
   SignResult out;
-  std::vector<uint8_t> data = req.data;
-  CK_ULONG sig_len = kMaxSignatureLen;
-  out.signature.resize(sig_len);
+  std::vector<uint8_t> data = op.data;
+  CK_ULONG len = kMaxOutputLen;
+  out.signature.resize(len);
   Check(fl->C_Sign(s, data.data(), static_cast<CK_ULONG>(data.size()),
-                   out.signature.data(), &sig_len),
+                   out.signature.data(), &len),
         "Ký số");
-  out.signature.resize(sig_len);
+  out.signature.resize(len);
 
   if (!key_id.empty()) {
     CK_OBJECT_CLASS cert_class = CKO_CERTIFICATE;
@@ -459,6 +491,162 @@ SignResult Sign(const SignRequest &req) {
     }
   }
   return out;
+}
+
+std::vector<uint8_t> DecryptWith(CK_FUNCTION_LIST *fl, CK_SESSION_HANDLE s,
+                                 const KeyOperation &op) {
+  if (op.mechanism != Mechanism::kRsaPkcs) {
+    throw Pkcs11Error("OPERATION_NOT_SUPPORTED",
+                      "Chỉ hỗ trợ giải mã RSA PKCS#1 v1.5.");
+  }
+  std::vector<uint8_t> key_id = op.key_id;
+  const CK_OBJECT_HANDLE key = FindKey(fl, s, &key_id, op.mechanism);
+  CK_MECHANISM mech = ToMechanism(op.mechanism);
+  Check(fl->C_DecryptInit(s, &mech, key), "Khởi tạo giải mã");
+  std::vector<uint8_t> data = op.data;
+  // Bản rõ RSA không dài hơn bản mã.
+  CK_ULONG len = static_cast<CK_ULONG>(
+      data.size() > kMaxOutputLen ? data.size() : kMaxOutputLen);
+  std::vector<uint8_t> out(len);
+  Check(fl->C_Decrypt(s, data.data(), static_cast<CK_ULONG>(data.size()),
+                      out.data(), &len),
+        "Giải mã");
+  out.resize(len);
+  return out;
+}
+
+// Thao tác một lần: chọn token, mở phiên, đăng nhập, chạy [fn], đăng xuất.
+template <typename Fn>
+auto WithLogin(const TokenRef &ref, const std::string &pin, Fn fn)
+    -> decltype(fn(static_cast<CK_FUNCTION_LIST *>(nullptr),
+                   CK_SESSION_HANDLE{})) {
+  CK_FUNCTION_LIST *fl = Module::Get(ref.module_path).fl();
+  const CK_SLOT_ID slot = SelectSlot(fl, ref);
+  if (HasOpenSession(ref.module_path, slot)) {
+    throw Pkcs11Error("INVALID_PARAMETERS",
+                      "Token đang có phiên đăng nhập mở: hãy dùng phiên đó "
+                      "hoặc đóng phiên trước.");
+  }
+  ScopedSession session(fl, slot);
+  session.set_logged_in(Login(fl, session.handle(), slot, pin));
+  return fn(fl, session.handle());
+}
+
+OpenedSession &FindSession(int64_t id) {
+  auto it = Sessions().find(id);
+  if (it == Sessions().end()) {
+    throw Pkcs11Error("INVALID_PARAMETERS", "Phiên PKCS#11 đã đóng.");
+  }
+  return it->second;
+}
+
+}  // namespace
+
+std::vector<CertificateInfo> ListCertificates(const std::string &module_path) {
+  std::lock_guard<std::mutex> lock(GlobalMutex());
+  CK_FUNCTION_LIST *fl = Module::Get(module_path).fl();
+
+  std::vector<CertificateInfo> result;
+  for (CK_SLOT_ID slot : SlotsWithToken(fl)) {
+    // Một khe lỗi (token chưa khởi tạo, bị rút giữa chừng...) không được làm
+    // hỏng danh sách của các token khác.
+    try {
+      const TokenInfo token = ToTokenInfo(slot, ReadTokenInfo(fl, slot));
+      ScopedSession session(fl, slot);
+
+      CK_OBJECT_CLASS cls = CKO_CERTIFICATE;
+      CK_CERTIFICATE_TYPE type = CKC_X_509;
+      auto certs = FindObjects(fl, session.handle(),
+                               {{CKA_CLASS, &cls, sizeof(cls)},
+                                {CKA_CERTIFICATE_TYPE, &type, sizeof(type)}});
+      for (CK_OBJECT_HANDLE obj : certs) {
+        CertificateInfo c;
+        c.der = ReadBytes(fl, session.handle(), obj, CKA_VALUE);
+        if (c.der.empty()) continue;
+        c.token = token;
+        c.id = ReadBytes(fl, session.handle(), obj, CKA_ID);
+        const auto label = ReadBytes(fl, session.handle(), obj, CKA_LABEL);
+        c.label.assign(label.begin(), label.end());
+        result.push_back(std::move(c));
+      }
+    } catch (const Pkcs11Error &) {
+      continue;
+    }
+  }
+  return result;
+}
+
+TokenInfo GetTokenInfo(const TokenRef &ref) {
+  std::lock_guard<std::mutex> lock(GlobalMutex());
+  CK_FUNCTION_LIST *fl = Module::Get(ref.module_path).fl();
+  const CK_SLOT_ID slot = SelectSlot(fl, ref);
+  return ToTokenInfo(slot, ReadTokenInfo(fl, slot));
+}
+
+SignResult Sign(const TokenRef &ref, const std::string &pin,
+                const KeyOperation &op) {
+  CheckData(op, "ký");
+  std::lock_guard<std::mutex> lock(GlobalMutex());
+  return WithLogin(ref, pin, [&](CK_FUNCTION_LIST *fl, CK_SESSION_HANDLE s) {
+    return SignWith(fl, s, op);
+  });
+}
+
+std::vector<uint8_t> Decrypt(const TokenRef &ref, const std::string &pin,
+                             const KeyOperation &op) {
+  CheckData(op, "giải mã");
+  std::lock_guard<std::mutex> lock(GlobalMutex());
+  return WithLogin(ref, pin, [&](CK_FUNCTION_LIST *fl, CK_SESSION_HANDLE s) {
+    return DecryptWith(fl, s, op);
+  });
+}
+
+int64_t OpenSession(const TokenRef &ref, const std::string &pin) {
+  std::lock_guard<std::mutex> lock(GlobalMutex());
+  CK_FUNCTION_LIST *fl = Module::Get(ref.module_path).fl();
+  const CK_SLOT_ID slot = SelectSlot(fl, ref);
+  if (HasOpenSession(ref.module_path, slot)) {
+    throw Pkcs11Error("INVALID_PARAMETERS",
+                      "Token đã có phiên đăng nhập mở: hãy đóng phiên đó trước.");
+  }
+  ScopedSession session(fl, slot);
+  session.set_logged_in(Login(fl, session.handle(), slot, pin));
+
+  static int64_t next_id = 1;
+  const int64_t id = next_id++;
+  OpenedSession opened;
+  opened.module_path = ref.module_path;
+  opened.fl = fl;
+  opened.slot = slot;
+  opened.logged_in = session.logged_in();
+  opened.handle = session.Release();
+  Sessions()[id] = opened;
+  return id;
+}
+
+SignResult SessionSign(int64_t id, const KeyOperation &op) {
+  CheckData(op, "ký");
+  std::lock_guard<std::mutex> lock(GlobalMutex());
+  const OpenedSession &s = FindSession(id);
+  return SignWith(s.fl, s.handle, op);
+}
+
+std::vector<uint8_t> SessionDecrypt(int64_t id, const KeyOperation &op) {
+  CheckData(op, "giải mã");
+  std::lock_guard<std::mutex> lock(GlobalMutex());
+  const OpenedSession &s = FindSession(id);
+  return DecryptWith(s.fl, s.handle, op);
+}
+
+void CloseSession(int64_t id) {
+  std::lock_guard<std::mutex> lock(GlobalMutex());
+  auto it = Sessions().find(id);
+  if (it == Sessions().end()) return;
+  const OpenedSession s = it->second;
+  Sessions().erase(it);
+  // Lỗi ở đây (token đã bị rút...) không có gì để xử lý thêm.
+  if (s.logged_in) s.fl->C_Logout(s.handle);
+  s.fl->C_CloseSession(s.handle);
 }
 
 }  // namespace pkcs11

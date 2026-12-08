@@ -165,7 +165,7 @@ class _MyCardScreenState extends State<MyCardScreen> {
 | `signXml` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `CardPrompt.events` (lời nhắc chạm thẻ) | ✅ | (sheet hệ thống) | — | — | — |
 | `CardReaderState` | ✅ | `attached` | — | `attached` | `attached` |
-| USB token qua PKCS#11 (`pkcs11ListCertificates`, `signPdfWithPkcs11`, `signXmlWithPkcs11`, `pkcs11Sign`) | — | — | — | ✅ | — |
+| USB token qua PKCS#11 (`pkcs11*`, `signPdfWithPkcs11`, `signXmlWithPkcs11`, `Pkcs11Session`) | — | — | — | ✅ | — |
 
 "—" nghĩa là chưa hỗ trợ: hàm trả `CardStatus.operationNotSupported`, không bao giờ giả vờ thành công.
 
@@ -220,7 +220,9 @@ if (signed.isSuccess) File('signed.pdf').writeAsBytesSync(signed.data!);
 
 ## 🔑 Ký bằng USB token qua PKCS#11 (Windows)
 
-Các hàm ở trên gửi APDU trực tiếp tới applet trên thẻ nên chỉ dùng được với thẻ BMC/OpenPGP. Token của các CA (VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA…) chỉ cho truy cập qua thư viện PKCS#11 (file `.dll`) mà nhà sản xuất cài kèm driver. Nhóm hàm `...Pkcs11` nạp thư viện đó và ký qua `C_Sign` (cơ chế `CKM_RSA_PKCS`).
+Các hàm ở trên gửi APDU trực tiếp tới applet trên thẻ nên chỉ dùng được với thẻ BMC/OpenPGP. Token của các CA (VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA…) chỉ cho truy cập qua thư viện PKCS#11 (file `.dll`) mà nhà sản xuất cài kèm driver. Nhóm hàm `pkcs11*` / `...WithPkcs11` nạp thư viện đó và ký qua `C_Sign` (`CKM_RSA_PKCS` hoặc `CKM_ECDSA` tuỳ loại khóa).
+
+**Hướng dẫn tích hợp đầy đủ cho ứng dụng đang dùng nhánh APDU: [docs/PKCS11_INTEGRATION.md](docs/PKCS11_INTEGRATION.md).**
 
 ```dart
 // Đường dẫn .dll PKCS#11 của token: xem thư mục cài driver hoặc tài liệu của nhà cung cấp.
@@ -251,7 +253,8 @@ await Nfcsigner.pkcs11Sign(certificate: cert, pin: pin, dataToSign: digestInfo);
 * Thư viện `.dll` phải là bản **64-bit** (cùng kiến trúc với ứng dụng Flutter). Nạp sai kiến trúc trả `invalidParameters` kèm thông báo rõ.
 * Token được tìm lại theo số serial nên rút/cắm lại giữa hai bước vẫn ký đúng token; khóa được chọn theo `CKA_ID` của chứng thư.
 * Sai PIN trả `CardStatus.authError`, thông báo kèm số lần thử còn lại nếu driver cho biết. Token có bàn phím/hộp thoại PIN riêng (`cert.protectedAuthPath`) có thể truyền `pin: ''`.
-* Hiện chỉ hỗ trợ khóa RSA. Thư viện được giữ nạp suốt vòng đời ứng dụng; mọi thao tác PKCS#11 chạy tuần tự trên luồng nền.
+* Khóa RSA và EC (P-256, P-384), SHA-256. Có thêm `pkcs11GetTokenInfo` (tình trạng PIN), `pkcs11Decrypt`, phiên ký nhiều tài liệu với một lần PIN (`pkcs11OpenSession` / `pkcs11RunInSession`).
+* Thư viện được giữ nạp suốt vòng đời ứng dụng; mọi thao tác PKCS#11 chạy tuần tự trên luồng nền.
 
 ## 📚 API Chi tiết
 
@@ -267,12 +270,14 @@ await Nfcsigner.pkcs11Sign(certificate: cert, pin: pin, dataToSign: digestInfo);
 * `Future<ServiceResult<Uint8List>> signPdf(...)`
 * `Future<ServiceResult<String>> signXml(...)`
 * `CardSessionApi.open(...)`, `CardSessionApi.getPinRetryCounter(...)`
-* `pkcs11ListCertificates(...)`, `pkcs11Sign(...)`, `signPdfWithPkcs11(...)`, `signXmlWithPkcs11(...)` (Windows)
+* `pkcs11ListCertificates(...)`, `pkcs11GetTokenInfo(...)`, `pkcs11Sign(...)`, `pkcs11Decrypt(...)`, `signPdfWithPkcs11(...)`, `signXmlWithPkcs11(...)`, `pkcs11OpenSession(...)`, `pkcs11RunInSession(...)` (Windows)
 
 ### Các `enum` và `Model`
 * `KeyRole`: `sig`, `dec`, `aut`, `sm`.
 * `CardStatus`: `ok`, `communicationError`, `authError`, và nhiều trạng thái lỗi chi tiết khác.
-* `Pkcs11Certificate`: chứng thư trên USB token (token, slot, `CKA_ID`, DER, chủ thể, bên cấp, hạn dùng).
+* `Pkcs11Certificate`: chứng thư trên USB token (token, slot, `CKA_ID`, DER, chủ thể, bên cấp, hạn dùng, `publicKey`).
+* `Pkcs11TokenInfo` / `Pkcs11PinStatus`: thông tin token và tình trạng PIN. `Pkcs11Session`: phiên đăng nhập token.
+* `PublicKeyInfo`, `SignatureVerifier`, `EcdsaSignature`: đọc khóa công khai, kiểm tra chữ ký RSA/ECDSA, đổi định dạng chữ ký ECDSA.
 * `ServiceResult<T>`: Lớp chứa kết quả trả về, bao gồm `data`, `status`, `message`, `sw1`, `sw2`.
 
 ## 🐛 Báo lỗi và Đóng góp

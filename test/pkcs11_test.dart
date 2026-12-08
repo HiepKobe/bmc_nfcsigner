@@ -1,10 +1,13 @@
 import 'dart:convert';
 
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nfcsigner/nfcsigner.dart';
 import 'package:nfcsigner/src/pdf/pdf_document.dart';
 
+import 'test_ec.dart';
 import 'test_rsa.dart';
 
 // Chứng thư tự ký có tên tiếng Việt và UID, chỉ dùng để kiểm tra phần đọc
@@ -20,6 +23,13 @@ Map<String, Object> _nativeCert(Uint8List der) => {
       'tokenManufacturer': 'Vendor',
       'tokenModel': 'Model X',
       'protectedAuthPath': false,
+      'loginRequired': true,
+      'pinCountLow': true,
+      'pinFinalTry': false,
+      'pinLocked': false,
+      'pinToBeChanged': false,
+      'minPinLength': 4,
+      'maxPinLength': 16,
       'label': 'Cert label',
       'id': Uint8List.fromList([0xA1, 0x02]),
       'certificate': der,
@@ -163,4 +173,209 @@ void main() {
     final r = await Nfcsigner.pkcs11ListCertificates(modulePath: _module);
     expect(r.status, CardStatus.operationNotSupported);
   });
+
+  group('mở rộng', () {
+    final ecCert = Pkcs11Certificate.fromMap(_module, _nativeCert(b64(testEcP256CertB64)));
+    final rsaCert = Pkcs11Certificate.fromMap(_module, _nativeCert(testCert));
+
+    test('chứng thư có khóa công khai và tình trạng PIN', () {
+      expect(rsaCert.keyAlgorithm, PublicKeyAlgorithm.rsa);
+      expect(rsaCert.publicKey!.keySizeBits, 2048);
+      expect(ecCert.keyAlgorithm, PublicKeyAlgorithm.ec);
+      expect(ecCert.publicKey!.ecCurve, EcCurve.p256);
+      expect(rsaCert.token.pinStatus, Pkcs11PinStatus.countLow);
+      expect(rsaCert.token.minPinLength, 4);
+    });
+
+    test('pkcs11GetTokenInfo', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'pkcs11GetTokenInfo');
+        expect(call.arguments, {'modulePath': _module, 'tokenSerial': '1234ABCD', 'slotId': 3});
+        return {..._nativeCert(testCert), 'pinFinalTry': true};
+      });
+      final r = await Nfcsigner.pkcs11GetTokenInfo(certificate: rsaCert);
+      expect(r.isSuccess, isTrue, reason: r.message);
+      expect(r.data!.pinStatus, Pkcs11PinStatus.finalTry);
+      expect(r.data!.serial, '1234ABCD');
+      expect(r.data!.maxPinLength, 16);
+    });
+
+    test('pkcs11Decrypt', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'pkcs11Decrypt');
+        final a = call.arguments as Map;
+        expect(a['keyId'], [0xA1, 0x02]);
+        expect(a['mechanism'], 'RSA_PKCS');
+        expect(a['encryptedData'], [9, 9]);
+        expect(a['pin'], '1234');
+        return Uint8List.fromList(utf8.encode('bí mật'));
+      });
+      final r = await Nfcsigner.pkcs11Decrypt(
+          certificate: rsaCert, pin: '1234', encryptedData: Uint8List.fromList([9, 9]));
+      expect(utf8.decode(r.data!), 'bí mật');
+    });
+
+    test('khóa EC: gửi CKM_ECDSA với hash thô, nhận r||s', () async {
+      Map<dynamic, dynamic>? args;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        args = call.arguments as Map;
+        return {'signature': testEcdsaSign(CryptoUtils.createSha256DigestInfo(Uint8List(0))), 'certificate': Uint8List(0)};
+      });
+      final di = CryptoUtils.createSha256DigestInfo(Uint8List(0));
+      final r = await Nfcsigner.pkcs11Sign(certificate: ecCert, pin: '1', dataToSign: di);
+      expect(r.isSuccess, isTrue, reason: r.message);
+      expect(args!['mechanism'], 'ECDSA');
+      expect(args!['dataToSign'], di.sublist(19), reason: 'chỉ gửi hash 32 byte');
+      expect(r.data!.signature.length, 64);
+    });
+
+    test('ký PDF bằng khóa EC: CMS dùng ecdsa-with-SHA256 và chữ ký DER', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final hash = (call.arguments as Map)['dataToSign'] as Uint8List;
+        // Mock token: ký hash (dựng lại DigestInfo để dùng hàm ký của test).
+        final di = Uint8List.fromList([...CryptoUtils.createSha256DigestInfo(Uint8List(0)).sublist(0, 19), ...hash]);
+        return {'signature': testEcdsaSign(di), 'certificate': b64(testEcP256CertB64)};
+      });
+      final r = await Nfcsigner.signPdfWithPkcs11(
+        pdfBytes: _onePagePdf(),
+        certificate: ecCert,
+        pin: '1',
+        signatureConfig: PdfSignatureConfig(signDate: DateTime(2026, 12, 8)),
+      );
+      expect(r.isSuccess, isTrue, reason: r.message);
+      final doc = PdfDocument.parse(r.data!);
+      final page = doc.resolve(doc.pageRefs().single) as PdfDict;
+      final widget = doc.resolve((doc.resolve(page['Annots']) as PdfArray).items.single) as PdfDict;
+      final cms = Uint8List.fromList(((doc.resolve(widget['V']) as PdfDict)['Contents'] as PdfString).bytes);
+      final ecdsaWithSha256 = [0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02];
+      expect(_indexOf(cms, ecdsaWithSha256), greaterThan(0));
+      final outPath = Platform.environment['NFCSIGNER_EC_PDF_OUT'];
+      if (outPath != null) File(outPath).writeAsBytesSync(r.data!);
+    });
+
+    test('ký XML bằng khóa EC: SignatureMethod ecdsa-sha256, SignatureValue r||s', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final hash = (call.arguments as Map)['dataToSign'] as Uint8List;
+        final di = Uint8List.fromList([...CryptoUtils.createSha256DigestInfo(Uint8List(0)).sublist(0, 19), ...hash]);
+        return {'signature': testEcdsaSign(di), 'certificate': b64(testEcP256CertB64)};
+      });
+      const xml = '<root><a>1</a></root>';
+      final r = await Nfcsigner.signXmlWithPkcs11(xmlContent: xml, certificate: ecCert, pin: '1');
+      expect(r.isSuccess, isTrue, reason: r.message);
+      expect(r.data, contains('xmldsig-more#ecdsa-sha256'));
+      final sigValue = RegExp(r'<ds:SignatureValue>([^<]+)<').firstMatch(r.data!)!.group(1)!;
+      final raw = base64.decode(sigValue);
+      expect(raw.length, 64);
+      final di = XmlSigner.createDigestInfoForXml(
+          xmlContent: xml,
+          config: const XmlSignatureConfig(signatureMethod: XmlSigner.ecdsaSha256));
+      expect(SignatureVerifier.verify(certificate: b64(testEcP256CertB64), digestInfo: di, signature: raw),
+          isTrue);
+    });
+
+    test('MSSP/dịch vụ ngoài với chứng thư EC: nhận r||s base64', () async {
+      final prep = await Nfcsigner.preparePdfSignature(pdfBytes: _onePagePdf());
+      final sig = testEcdsaSign(prep.data!.dataToBeSigned);
+      final r = Nfcsigner.completePdfSignature(
+        prepared: prep.data!,
+        signature: Uint8List.fromList(utf8.encode(base64.encode(sig))),
+        certificate: b64(testEcP256CertB64),
+      );
+      expect(r.isSuccess, isTrue, reason: r.message);
+    });
+
+    test('phiên: mở một lần, ký PDF + giải mã, đóng', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        final a = call.arguments as Map;
+        switch (call.method) {
+          case 'pkcs11OpenSession':
+            expect(a['pin'], '123456');
+            expect(a['tokenSerial'], '1234ABCD');
+            return 42;
+          case 'pkcs11SessionSign':
+            expect(a['sessionId'], 42);
+            expect(a.containsKey('pin'), isFalse);
+            return {'signature': testRsaSign(a['dataToSign'] as Uint8List), 'certificate': testCert};
+          case 'pkcs11SessionDecrypt':
+            expect(a['sessionId'], 42);
+            return Uint8List.fromList([7]);
+          case 'pkcs11CloseSession':
+            expect(a['sessionId'], 42);
+            return true;
+        }
+        fail('lệnh không mong đợi ${call.method}');
+      });
+      final opened = await Nfcsigner.pkcs11OpenSession(certificate: rsaCert, pin: '123456');
+      final session = opened.data!;
+      expect((await session.signPdf(pdfBytes: _onePagePdf())).isSuccess, isTrue);
+      expect((await session.signPdf(pdfBytes: _onePagePdf())).isSuccess, isTrue);
+      expect((await session.decrypt(Uint8List.fromList([1]))).data, [7]);
+      await session.close();
+      await session.close();
+      expect(session.isClosed, isTrue);
+      final after = await session.sign(CryptoUtils.createSha256DigestInfo(Uint8List(0)));
+      expect(after.status, CardStatus.invalidParameters);
+      expect(calls, [
+        'pkcs11OpenSession',
+        'pkcs11SessionSign',
+        'pkcs11SessionSign',
+        'pkcs11SessionDecrypt',
+        'pkcs11CloseSession',
+      ]);
+    });
+
+    test('phiên tự đóng khi không dùng', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return call.method == 'pkcs11OpenSession' ? 5 : true;
+      });
+      final s = (await Nfcsigner.pkcs11OpenSession(
+              certificate: rsaCert, pin: '1', idleTimeout: const Duration(milliseconds: 50)))
+          .data!;
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(s.isClosed, isTrue);
+      expect(calls, ['pkcs11OpenSession', 'pkcs11CloseSession']);
+    });
+
+    test('pkcs11RunInSession luôn đóng phiên; sai PIN không mở phiên', () async {
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'pkcs11OpenSession') {
+          if ((call.arguments as Map)['pin'] != '1') {
+            throw PlatformException(code: 'AUTH_ERROR', message: 'Sai mã PIN.');
+          }
+          return 1;
+        }
+        return true;
+      });
+      final r = await Nfcsigner.pkcs11RunInSession<int>(
+        certificate: rsaCert,
+        pin: '1',
+        body: (s) async => throw StateError('lỗi giữa chừng'),
+      );
+      expect(r.isSuccess, isFalse);
+      expect(calls, ['pkcs11OpenSession', 'pkcs11CloseSession']);
+
+      calls.clear();
+      final bad = await Nfcsigner.pkcs11RunInSession<int>(
+          certificate: rsaCert, pin: 'x', body: (s) async => 1);
+      expect(bad.status, CardStatus.authError);
+      expect(calls, ['pkcs11OpenSession']);
+    });
+  });
+}
+
+int _indexOf(List<int> hay, List<int> needle) {
+  outer:
+  for (var i = 0; i <= hay.length - needle.length; i++) {
+    for (var j = 0; j < needle.length; j++) {
+      if (hay[i + j] != needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
 }

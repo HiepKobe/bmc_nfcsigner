@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../public_key.dart';
+
 /// Mã hoá DER tối thiểu và dựng CMS SignedData (RFC 5652) dạng detached cho
 /// chữ ký PDF (`adbe.pkcs7.detached` / `ETSI.CAdES.detached`).
 class Der {
@@ -144,6 +146,7 @@ class CmsSigner {
   static const _oidSigningTime = '1.2.840.113549.1.9.5';
   static const _oidSha256 = '2.16.840.1.101.3.4.2.1';
   static const _oidRsaEncryption = '1.2.840.113549.1.1.1';
+  static const _oidEcdsaWithSha256 = '1.2.840.10045.4.3.2';
 
   /// Các signed attributes dưới dạng SET (tag 0x31) — chính là dữ liệu được
   /// băm và ký. Không phụ thuộc certificate, nên ký được trước khi biết cert
@@ -164,7 +167,8 @@ class CmsSigner {
   /// Dựng ContentInfo(SignedData) hoàn chỉnh.
   ///
   /// [signedAttrs] là đầu ra của [signedAttributes]; [signature] là chữ ký
-  /// RSA PKCS#1 v1.5 trên `DigestInfo(SHA-256(signedAttrs))`.
+  /// trên `DigestInfo(SHA-256(signedAttrs))`: RSA PKCS#1 v1.5, hoặc ECDSA
+  /// (r||s hoặc DER) trên SHA-256(signedAttrs) nếu certificate là khóa EC.
   static Uint8List build({
     required Uint8List signedAttrs,
     required Uint8List signature,
@@ -180,7 +184,19 @@ class CmsSigner {
     final issuer = tbs[i + 2].encoded;
 
     final sha256Alg = Der.seq([Der.oid(_oidSha256), Der.nullValue()]);
-    final rsaAlg = Der.seq([Der.oid(_oidRsaEncryption), Der.nullValue()]);
+    // Thuật toán chữ ký theo loại khóa của certificate. ECDSA: chữ ký DER
+    // (r||s từ token được đổi sang DER), tham số thuật toán để trống.
+    final key = PublicKeyInfo.fromCertificate(certificate);
+    final Uint8List sigAlg;
+    var sigValue = signature;
+    if (key.algorithm == PublicKeyAlgorithm.ec) {
+      final curve = key.ecCurve;
+      if (curve == null) throw const FormatException('Đường cong EC chưa được hỗ trợ');
+      sigAlg = Der.seq([Der.oid(_oidEcdsaWithSha256)]);
+      sigValue = EcdsaSignature.normalizeToDer(signature, curve);
+    } else {
+      sigAlg = Der.seq([Der.oid(_oidRsaEncryption), Der.nullValue()]);
+    }
 
     // signedAttrs được mã hoá với tag [0] IMPLICIT thay cho SET.
     final attrsImplicit = Uint8List.fromList(signedAttrs)..[0] = 0xA0;
@@ -190,8 +206,8 @@ class CmsSigner {
       Der.seq([issuer, serial]),
       sha256Alg,
       attrsImplicit,
-      rsaAlg,
-      Der.octets(signature),
+      sigAlg,
+      Der.octets(sigValue),
     ]);
 
     final signedData = Der.seq([

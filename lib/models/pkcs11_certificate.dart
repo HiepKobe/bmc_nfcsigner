@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../src/pdf/cms.dart' show DerElement;
+import '../src/public_key.dart';
+import 'pkcs11_token_info.dart';
 
 /// Một chứng thư số tìm thấy trên USB token qua thư viện PKCS#11.
 ///
@@ -19,7 +21,16 @@ class Pkcs11Certificate {
     this.label = '',
     required this.id,
     required this.certificate,
-  });
+    Pkcs11TokenInfo? token,
+  }) : token = token ??
+            Pkcs11TokenInfo(
+              slotId: slotId,
+              label: tokenLabel,
+              serial: tokenSerial,
+              manufacturer: tokenManufacturer,
+              model: tokenModel,
+              protectedAuthPath: protectedAuthPath,
+            );
 
   /// Tạo từ map do lớp native trả về.
   factory Pkcs11Certificate.fromMap(String modulePath, Map<dynamic, dynamic> m) =>
@@ -34,6 +45,7 @@ class Pkcs11Certificate {
         label: m['label'] as String? ?? '',
         id: m['id'] as Uint8List? ?? Uint8List(0),
         certificate: m['certificate'] as Uint8List,
+        token: Pkcs11TokenInfo.fromMap(m),
       );
 
   /// Đường dẫn thư viện PKCS#11 (.dll) của nhà sản xuất token.
@@ -58,6 +70,25 @@ class Pkcs11Certificate {
 
   /// Chứng thư X.509 dạng DER.
   final Uint8List certificate;
+
+  /// Thông tin token tại thời điểm liệt kê (kể cả tình trạng PIN). Đọc lại
+  /// tình trạng mới nhất bằng `Nfcsigner.pkcs11GetTokenInfo`.
+  final Pkcs11TokenInfo token;
+
+  late final PublicKeyInfo? _publicKey = () {
+    try {
+      return PublicKeyInfo.fromCertificate(certificate);
+    } catch (_) {
+      return null;
+    }
+  }();
+
+  /// Khóa công khai trong chứng thư (tương đương `getRsaPublicKey` của nhánh
+  /// thẻ). `null` nếu không đọc được chứng thư.
+  PublicKeyInfo? get publicKey => _publicKey;
+
+  /// Loại khóa: quyết định cơ chế ký (RSA PKCS#1 v1.5 hoặc ECDSA).
+  PublicKeyAlgorithm get keyAlgorithm => _publicKey?.algorithm ?? PublicKeyAlgorithm.unknown;
 
   late final _X509Summary? _summary = _X509Summary.tryParse(certificate);
 

@@ -16,6 +16,8 @@
 
 ### Tính năng
 * Windows: ký bằng mọi USB token có driver PKCS#11 (VNPT-CA, Viettel-CA…): `Nfcsigner.pkcs11ListCertificates`, `pkcs11Sign`, `signPdfWithPkcs11`, `signXmlWithPkcs11`, model `Pkcs11Certificate`.
+* PKCS#11 (Windows): `pkcs11GetTokenInfo` (tình trạng PIN), `pkcs11Decrypt`, phiên đăng nhập một lần `pkcs11OpenSession` / `pkcs11RunInSession` / `Pkcs11Session` (tự đóng khi rảnh), khóa EC P-256/P-384 (CKM_ECDSA), `Pkcs11Certificate.publicKey`. Hướng dẫn tích hợp: `docs/PKCS11_INTEGRATION.md`.
+* Ký PDF (Dart, kể cả `completePdfSignature` cho MSSP) và ký XML hỗ trợ chứng thư EC: CMS `ecdsa-with-SHA256`, XML-DSig `ecdsa-sha256`. Thêm `PublicKeyInfo`, `SignatureVerifier`, `EcdsaSignature`.
 * Ký PDF bằng chữ ký từ dịch vụ ngoài (SIM-PKI/MSSP…): `Nfcsigner.preparePdfSignature` trả DigestInfo cần ký, `Nfcsigner.completePdfSignature` ghép chữ ký + certificate vào PDF. `PdfPreparedSignature` lưu/khôi phục được bằng JSON.
 * Chữ ký (thẻ hoặc dịch vụ ngoài) được kiểm tra bằng khoá công khai trong certificate trước khi ghi vào PDF.
 * Android: `internalAuthenticate`, `getPinRetryCounter`, `isCardReaderAttached`, sự kiện `CardPrompt.events` và `CardReaderState.changes`.

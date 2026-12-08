@@ -26,7 +26,15 @@ class XmlSigner {
       'http://www.w3.org/2000/09/xmldsig#enveloped-signature';
   static const _rsaSha256 =
       'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
+  static const _ecdsaSha256 =
+      'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256';
   static const _sha256 = 'http://www.w3.org/2001/04/xmlenc#sha256';
+
+  /// SignatureMethod cho khóa RSA (mặc định).
+  static const rsaSha256 = _rsaSha256;
+
+  /// SignatureMethod cho khóa EC. SignatureValue là `r || s` (RFC 4051).
+  static const ecdsaSha256 = _ecdsaSha256;
 
   /// Tạo DigestInfo (PKCS#1, SHA-256) của `<SignedInfo>` đã chuẩn hoá.
   ///
@@ -75,9 +83,9 @@ class XmlSigner {
   }
 
   static _Plan _prepare(String xmlContent, XmlSignatureConfig config) {
-    if (config.signatureMethod != _rsaSha256) {
+    if (config.signatureMethod != _rsaSha256 && config.signatureMethod != _ecdsaSha256) {
       throw ArgumentError(
-          'Chỉ hỗ trợ SignatureMethod $_rsaSha256 (thẻ ký DigestInfo SHA-256)');
+          'Chỉ hỗ trợ SignatureMethod $_rsaSha256 hoặc $_ecdsaSha256');
     }
     if (config.digestMethod != _sha256) {
       throw ArgumentError('Chỉ hỗ trợ DigestMethod $_sha256');
@@ -147,7 +155,7 @@ class XmlSigner {
       ..write('>')
       ..write('<ds:SignedInfo>')
       ..write('<ds:CanonicalizationMethod Algorithm="$c14n"></ds:CanonicalizationMethod>')
-      ..write('<ds:SignatureMethod Algorithm="$_rsaSha256"></ds:SignatureMethod>')
+      ..write('<ds:SignatureMethod Algorithm="${config.signatureMethod}"></ds:SignatureMethod>')
       ..write('<ds:Reference URI="${_attr(referenceUri)}">')
       ..write('<ds:Transforms>')
       ..write('<ds:Transform Algorithm="$_envelopedTransform"></ds:Transform>')

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import '../crypto_utils.dart';
+import '../public_key.dart';
 import 'cms.dart';
 import 'pdf_document.dart';
 
@@ -62,7 +63,7 @@ class PdfSignatureField {
 /// Ký PDF bằng cập nhật tăng dần (ISO 32000-1 §12.8), giữ nguyên toàn bộ byte
 /// của file gốc — nên các chữ ký có sẵn trong file vẫn hợp lệ.
 ///
-/// Chữ ký là CMS `adbe.pkcs7.detached`, SHA-256, RSA PKCS#1 v1.5.
+/// Chữ ký là CMS `adbe.pkcs7.detached`, SHA-256, RSA PKCS#1 v1.5 hoặc ECDSA.
 class PdfIncrementalSigner {
   const PdfIncrementalSigner._();
 
@@ -355,8 +356,9 @@ class PdfIncrementalSigner {
     );
   }
 
-  /// Bước 2: ghép chữ ký RSA PKCS#1 v1.5 ([signature], ký trên
-  /// [PdfPreparedSignature.dataToBeSigned]) và [certificate] (DER) của người ký
+  /// Bước 2: ghép chữ ký ([signature], ký trên
+  /// [PdfPreparedSignature.dataToBeSigned]: RSA PKCS#1 v1.5, hoặc ECDSA r||s /
+  /// DER trên [PdfPreparedSignature.hash]) và [certificate] (DER) của người ký
   /// thành CMS, ghi vào PDF đã chuẩn bị. Trả về PDF đã ký.
   ///
   /// Ném [PdfSignatureMismatchException] nếu chữ ký không khớp dữ liệu hoặc
@@ -369,7 +371,7 @@ class PdfIncrementalSigner {
     prepared.checkIntegrity();
     // Chặn chữ ký sai trước khi ghi file: ký nhầm dữ liệu hoặc certificate
     // không thuộc khoá đã ký đều cho ra PDF không verify được.
-    if (!RsaVerifier.verify(
+    if (!SignatureVerifier.verify(
       certificate: certificate,
       digestInfo: prepared.dataToBeSigned,
       signature: signature,

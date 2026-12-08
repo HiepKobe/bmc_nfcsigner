@@ -259,6 +259,11 @@ std::vector<uint8_t> CreateGetPinRetryCounterCommand() {
   return {0x00, 0xCA, 0x00, 0xC4, 0x00};
 }
 
+// Lệnh "pkcs11*": ký qua thư viện PKCS#11 của USB token (cuối file).
+void HandlePkcs11Call(
+    const std::string &method, const flutter::EncodableMap *args,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
 // static
 void NfcsignerPlugin::RegisterWithRegistrar(
     flutter::PluginRegistrarWindows *registrar) {
@@ -306,11 +311,8 @@ void NfcsignerPlugin::HandleMethodCall(
     HandleSignPdf(args, std::move(result));
   } else if (method_call.method_name().compare("decryptData") == 0) {
     HandleDecryptData(args, std::move(result));
-  } else if (method_call.method_name().compare("pkcs11ListCertificates") ==
-             0) {
-    HandlePkcs11ListCertificates(args, std::move(result));
-  } else if (method_call.method_name().compare("pkcs11Sign") == 0) {
-    HandlePkcs11Sign(args, std::move(result));
+  } else if (method_call.method_name().rfind("pkcs11", 0) == 0) {
+    HandlePkcs11Call(method_call.method_name(), args, std::move(result));
   } else if (method_call.method_name().compare("getPlatformVersion") == 0) {
     std::ostringstream version_stream;
     version_stream << "Windows ";
@@ -1346,13 +1348,17 @@ void NfcsignerPlugin::HandleDecryptData(
       shared_result);
 }
 // ============================================================================
-// Ký qua thư viện PKCS#11 (.dll) của nhà sản xuất USB token.
+// Ký / giải mã qua thư viện PKCS#11 (.dll) của nhà sản xuất USB token.
 // Không dùng PC/SC/APDU: driver của token lo việc giao tiếp với thiết bị.
 // ============================================================================
 namespace {
 
-std::string ArgString(const flutter::EncodableMap &args, const char *key) {
-  auto it = args.find(flutter::EncodableValue(key));
+using flutter::EncodableList;
+using flutter::EncodableMap;
+using flutter::EncodableValue;
+
+std::string ArgString(const EncodableMap &args, const char *key) {
+  auto it = args.find(EncodableValue(key));
   if (it == args.end())
     return "";
   if (const auto *v = std::get_if<std::string>(&it->second))
@@ -1360,9 +1366,8 @@ std::string ArgString(const flutter::EncodableMap &args, const char *key) {
   return "";
 }
 
-std::vector<uint8_t> ArgBytes(const flutter::EncodableMap &args,
-                              const char *key) {
-  auto it = args.find(flutter::EncodableValue(key));
+std::vector<uint8_t> ArgBytes(const EncodableMap &args, const char *key) {
+  auto it = args.find(EncodableValue(key));
   if (it == args.end())
     return {};
   if (const auto *v = std::get_if<std::vector<uint8_t>>(&it->second))
@@ -1371,8 +1376,8 @@ std::vector<uint8_t> ArgBytes(const flutter::EncodableMap &args,
 }
 
 // Số nguyên từ Dart đến dưới dạng int32 hoặc int64 tuỳ độ lớn.
-bool ArgInt(const flutter::EncodableMap &args, const char *key, int64_t *out) {
-  auto it = args.find(flutter::EncodableValue(key));
+bool ArgInt(const EncodableMap &args, const char *key, int64_t *out) {
+  auto it = args.find(EncodableValue(key));
   if (it == args.end())
     return false;
   if (const auto *v = std::get_if<int32_t>(&it->second)) {
@@ -1386,98 +1391,154 @@ bool ArgInt(const flutter::EncodableMap &args, const char *key, int64_t *out) {
   return false;
 }
 
-// Chạy thao tác PKCS#11 trên luồng nền (driver có thể chờ người dùng nhập
-// PIN trên thiết bị) và chuyển lỗi thành PlatformException.
-template <typename Func>
-void Pkcs11Operation(
-    Func &&operation,
-    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
-  std::thread([op = std::forward<Func>(operation), result]() mutable {
-    try {
-      result->Success(op());
-    } catch (const pkcs11::Pkcs11Error &e) {
-      flutter::EncodableMap details;
-      if (e.rv() != 0) {
-        details[flutter::EncodableValue("ckr")] =
-            flutter::EncodableValue(static_cast<int64_t>(e.rv()));
-      }
-      result->Error(e.code(), e.what(), flutter::EncodableValue(details));
-    } catch (const std::exception &e) {
-      result->Error("UNKNOWN_ERROR", e.what());
-    } catch (...) {
-      result->Error("UNKNOWN_ERROR", "Lỗi không xác định khi dùng PKCS#11");
+pkcs11::TokenRef ArgToken(const EncodableMap &a) {
+  pkcs11::TokenRef ref;
+  ref.module_path = ArgString(a, "modulePath");
+  ref.token_serial = ArgString(a, "tokenSerial");
+  int64_t slot = 0;
+  if (ArgInt(a, "slotId", &slot) && slot >= 0) {
+    ref.has_slot_id = true;
+    ref.slot_id = static_cast<unsigned long>(slot);
+  }
+  return ref;
+}
+
+pkcs11::KeyOperation ArgKeyOperation(const EncodableMap &a,
+                                     const char *data_key) {
+  pkcs11::KeyOperation op;
+  op.key_id = ArgBytes(a, "keyId");
+  op.mechanism = ArgString(a, "mechanism") == "ECDSA"
+                     ? pkcs11::Mechanism::kEcdsa
+                     : pkcs11::Mechanism::kRsaPkcs;
+  op.data = ArgBytes(a, data_key);
+  return op;
+}
+
+int64_t ArgSessionId(const EncodableMap &a) {
+  int64_t id = 0;
+  if (!ArgInt(a, "sessionId", &id)) {
+    throw pkcs11::Pkcs11Error("INVALID_PARAMETERS", "Thiếu sessionId.");
+  }
+  return id;
+}
+
+EncodableMap TokenToMap(const pkcs11::TokenInfo &t) {
+  return EncodableMap{
+      {EncodableValue("slotId"),
+       EncodableValue(static_cast<int64_t>(t.slot_id))},
+      {EncodableValue("tokenLabel"), EncodableValue(t.label)},
+      {EncodableValue("tokenSerial"), EncodableValue(t.serial)},
+      {EncodableValue("tokenManufacturer"), EncodableValue(t.manufacturer)},
+      {EncodableValue("tokenModel"), EncodableValue(t.model)},
+      {EncodableValue("loginRequired"), EncodableValue(t.login_required)},
+      {EncodableValue("protectedAuthPath"),
+       EncodableValue(t.protected_auth_path)},
+      {EncodableValue("pinCountLow"), EncodableValue(t.pin_count_low)},
+      {EncodableValue("pinFinalTry"), EncodableValue(t.pin_final_try)},
+      {EncodableValue("pinLocked"), EncodableValue(t.pin_locked)},
+      {EncodableValue("pinToBeChanged"), EncodableValue(t.pin_to_be_changed)},
+      {EncodableValue("minPinLength"),
+       EncodableValue(static_cast<int64_t>(t.min_pin_len))},
+      {EncodableValue("maxPinLength"),
+       EncodableValue(static_cast<int64_t>(t.max_pin_len))},
+  };
+}
+
+EncodableValue SignResultToValue(const pkcs11::SignResult &r) {
+  return EncodableValue(EncodableMap{
+      {EncodableValue("signature"), EncodableValue(r.signature)},
+      {EncodableValue("certificate"), EncodableValue(r.certificate)},
+  });
+}
+
+// Chạy lệnh PKCS#11 [method]. Ném Pkcs11Error nếu lỗi.
+EncodableValue RunPkcs11(const std::string &method, const EncodableMap &a) {
+  if (method == "pkcs11ListCertificates") {
+    EncodableList list;
+    for (const auto &c :
+         pkcs11::ListCertificates(ArgString(a, "modulePath"))) {
+      EncodableMap m = TokenToMap(c.token);
+      m[EncodableValue("label")] = EncodableValue(c.label);
+      m[EncodableValue("id")] = EncodableValue(c.id);
+      m[EncodableValue("certificate")] = EncodableValue(c.der);
+      list.emplace_back(std::move(m));
     }
-  }).detach();
+    return EncodableValue(list);
+  }
+  if (method == "pkcs11GetTokenInfo") {
+    return EncodableValue(TokenToMap(pkcs11::GetTokenInfo(ArgToken(a))));
+  }
+  if (method == "pkcs11Sign") {
+    return SignResultToValue(pkcs11::Sign(ArgToken(a), ArgString(a, "pin"),
+                                          ArgKeyOperation(a, "dataToSign")));
+  }
+  if (method == "pkcs11Decrypt") {
+    return EncodableValue(pkcs11::Decrypt(ArgToken(a), ArgString(a, "pin"),
+                                          ArgKeyOperation(a, "encryptedData")));
+  }
+  if (method == "pkcs11OpenSession") {
+    return EncodableValue(
+        pkcs11::OpenSession(ArgToken(a), ArgString(a, "pin")));
+  }
+  if (method == "pkcs11SessionSign") {
+    return SignResultToValue(pkcs11::SessionSign(
+        ArgSessionId(a), ArgKeyOperation(a, "dataToSign")));
+  }
+  if (method == "pkcs11SessionDecrypt") {
+    return EncodableValue(pkcs11::SessionDecrypt(
+        ArgSessionId(a), ArgKeyOperation(a, "encryptedData")));
+  }
+  if (method == "pkcs11CloseSession") {
+    pkcs11::CloseSession(ArgSessionId(a));
+    return EncodableValue(true);
+  }
+  throw std::logic_error("unknown method");
+}
+
+bool IsKnownPkcs11Method(const std::string &m) {
+  static const char *const kMethods[] = {
+      "pkcs11ListCertificates", "pkcs11GetTokenInfo",  "pkcs11Sign",
+      "pkcs11Decrypt",          "pkcs11OpenSession",   "pkcs11SessionSign",
+      "pkcs11SessionDecrypt",   "pkcs11CloseSession",
+  };
+  for (const char *k : kMethods) {
+    if (m == k)
+      return true;
+  }
+  return false;
 }
 
 } // namespace
 
-void NfcsignerPlugin::HandlePkcs11ListCertificates(
-    const flutter::EncodableMap *args,
+// Chạy trên luồng nền (driver có thể chờ người dùng nhập PIN trên thiết bị)
+// và chuyển lỗi thành PlatformException.
+void HandlePkcs11Call(
+    const std::string &method, const flutter::EncodableMap *args,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
-  const std::string module_path =
-      args ? ArgString(*args, "modulePath") : std::string();
-  auto shared_result =
-      std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
-          result.release());
-  Pkcs11Operation(
-      [module_path]() {
-        flutter::EncodableList list;
-        for (const auto &c : pkcs11::ListCertificates(module_path)) {
-          list.emplace_back(flutter::EncodableMap{
-              {flutter::EncodableValue("slotId"),
-               flutter::EncodableValue(static_cast<int64_t>(c.slot_id))},
-              {flutter::EncodableValue("tokenLabel"),
-               flutter::EncodableValue(c.token_label)},
-              {flutter::EncodableValue("tokenSerial"),
-               flutter::EncodableValue(c.token_serial)},
-              {flutter::EncodableValue("tokenManufacturer"),
-               flutter::EncodableValue(c.token_manufacturer)},
-              {flutter::EncodableValue("tokenModel"),
-               flutter::EncodableValue(c.token_model)},
-              {flutter::EncodableValue("protectedAuthPath"),
-               flutter::EncodableValue(c.protected_auth_path)},
-              {flutter::EncodableValue("label"),
-               flutter::EncodableValue(c.label)},
-              {flutter::EncodableValue("id"), flutter::EncodableValue(c.id)},
-              {flutter::EncodableValue("certificate"),
-               flutter::EncodableValue(c.der)},
-          });
-        }
-        return flutter::EncodableValue(list);
-      },
-      shared_result);
-}
-
-void NfcsignerPlugin::HandlePkcs11Sign(
-    const flutter::EncodableMap *args,
-    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
-  const flutter::EncodableMap a = args ? *args : flutter::EncodableMap();
-  pkcs11::SignRequest req;
-  req.module_path = ArgString(a, "modulePath");
-  req.token_serial = ArgString(a, "tokenSerial");
-  int64_t slot = 0;
-  if (ArgInt(a, "slotId", &slot) && slot >= 0) {
-    req.has_slot_id = true;
-    req.slot_id = static_cast<unsigned long>(slot);
+  if (!IsKnownPkcs11Method(method)) {
+    result->NotImplemented();
+    return;
   }
-  req.key_id = ArgBytes(a, "keyId");
-  req.pin = ArgString(a, "pin");
-  req.data = ArgBytes(a, "dataToSign");
-
   auto shared_result =
       std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
           result.release());
-  Pkcs11Operation(
-      [req = std::move(req)]() {
-        auto r = pkcs11::Sign(req);
-        return flutter::EncodableValue(flutter::EncodableMap{
-            {flutter::EncodableValue("signature"),
-             flutter::EncodableValue(r.signature)},
-            {flutter::EncodableValue("certificate"),
-             flutter::EncodableValue(r.certificate)},
-        });
-      },
-      shared_result);
+  EncodableMap copied = args ? *args : EncodableMap();
+  std::thread([method, copied = std::move(copied), shared_result]() {
+    try {
+      shared_result->Success(RunPkcs11(method, copied));
+    } catch (const pkcs11::Pkcs11Error &e) {
+      EncodableMap details;
+      if (e.rv() != 0) {
+        details[EncodableValue("ckr")] =
+            EncodableValue(static_cast<int64_t>(e.rv()));
+      }
+      shared_result->Error(e.code(), e.what(), EncodableValue(details));
+    } catch (const std::exception &e) {
+      shared_result->Error("UNKNOWN_ERROR", e.what());
+    } catch (...) {
+      shared_result->Error("UNKNOWN_ERROR",
+                           "Lỗi không xác định khi dùng PKCS#11");
+    }
+  }).detach();
 }
 } // namespace nfcsigner

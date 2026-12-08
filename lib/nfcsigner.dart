@@ -8,8 +8,9 @@ import 'models/service_result.dart'; // Import ServiceResult
 import 'models/pdf_signature_config.dart';
 import 'models/xml_signature_config.dart';
 import 'models/pkcs11_certificate.dart';
+import 'models/pkcs11_token_info.dart';
 import 'src/xml_signer.dart';
-import 'src/pdf/cms.dart' show RsaVerifier;
+import 'src/public_key.dart';
 import 'src/pdf/pdf_document.dart' show PdfFormatException;
 import 'src/pdf/pdf_incremental_signer.dart';
 import 'src/pdf/signature_appearance.dart';
@@ -20,11 +21,13 @@ export 'models/card_status.dart';
 export 'models/pdf_signature_config.dart';
 export 'models/xml_signature_config.dart';
 export 'models/pkcs11_certificate.dart';
+export 'models/pkcs11_token_info.dart';
 export 'src/crypto_utils.dart';
 export 'src/xml_signer.dart';
 export 'src/card_session.dart';
 export 'src/card_prompt.dart';
 export 'src/card_reader_state.dart';
+export 'src/public_key.dart' show PublicKeyInfo, PublicKeyAlgorithm, EcCurve, EcdsaSignature, SignatureVerifier;
 export 'src/pdf/pdf_incremental_signer.dart' show PdfPreparedSignature, PdfSignatureMismatchException;
 /// Enum định nghĩa vai trò của khóa trên thẻ.
 enum KeyRole {
@@ -587,19 +590,41 @@ class Nfcsigner {
     return bytes;
   }
 
-  /// Chữ ký: byte thô dài bằng modulus RSA; nếu không, thử giải base64.
+  /// Chữ ký: byte thô (RSA: dài bằng modulus; ECDSA: r||s hoặc DER); nếu
+  /// không, thử giải base64.
   static Uint8List _decodeSignature(Uint8List data, Uint8List cert) {
-    final (n, _) = RsaVerifier.rsaPublicKey(cert);
-    final len = (n.bitLength + 7) ~/ 8;
-    if (data.length == len) return data;
+    final key = PublicKeyInfo.fromCertificate(cert);
+    final bool Function(Uint8List) looksRaw;
+    final String expected;
+    switch (key.algorithm) {
+      case PublicKeyAlgorithm.rsa:
+        final len = (key.rsaModulus!.bitLength + 7) ~/ 8;
+        looksRaw = (b) => b.length == len;
+        expected = 'khoá RSA cần $len byte';
+      case PublicKeyAlgorithm.ec:
+        final curve = key.ecCurve;
+        if (curve == null) throw ArgumentError('Đường cong EC của certificate chưa được hỗ trợ');
+        looksRaw = (b) {
+          try {
+            EcdsaSignature.normalizeToDer(b, curve);
+            return true;
+          } on FormatException {
+            return false;
+          }
+        };
+        expected = 'ECDSA ${curve.name} cần r||s ${2 * curve.byteLength} byte hoặc DER';
+      case PublicKeyAlgorithm.unknown:
+        throw ArgumentError('Certificate dùng loại khoá chưa được hỗ trợ');
+    }
+    if (looksRaw(data)) return data;
     try {
       final text = latin1.decode(data).replaceAll(RegExp(r'\s'), '');
       final decoded = base64.decode(text);
-      if (decoded.length == len) return decoded;
+      if (looksRaw(decoded)) return decoded;
     } on FormatException {
       // rơi xuống lỗi bên dưới
     }
-    throw ArgumentError('Chữ ký dài ${data.length} byte, khoá RSA cần $len byte');
+    throw ArgumentError('Chữ ký dài ${data.length} byte, $expected');
   }
 
   static ServiceResult<T> _failAs<T>(ServiceResult<Object?> r) => ServiceResult.failure(
@@ -744,9 +769,10 @@ class Nfcsigner {
   }
 
   // ---------------------------------------------------------------------------
-  // Ký bằng USB token qua thư viện PKCS#11 của nhà sản xuất (hiện có trên
-  // Windows). Khác các hàm ở trên (gửi APDU tới applet trên thẻ), các hàm này
-  // dùng được với mọi token có driver PKCS#11: VNPT-CA, Viettel-CA, FPT-CA...
+  // USB token qua thư viện PKCS#11 của nhà sản xuất (hiện có trên Windows).
+  // Khác các hàm ở trên (gửi APDU tới applet trên thẻ), các hàm này dùng được
+  // với mọi token có driver PKCS#11: VNPT-CA, Viettel-CA, FPT-CA...
+  // Loại khóa (RSA/EC) lấy từ chứng thư; cơ chế ký được chọn tự động.
   // ---------------------------------------------------------------------------
 
   /// Liệt kê các chứng thư số trên mọi USB token đang cắm. Không cần PIN.
@@ -765,41 +791,108 @@ class Nfcsigner {
         ];
       });
 
-  /// Ký [dataToSign] bằng khóa đi kèm [certificate] (cơ chế CKM_RSA_PKCS).
+  /// Đọc thông tin mới nhất của token chứa [certificate], gồm tình trạng PIN
+  /// ([Pkcs11TokenInfo.pinStatus]). Không cần PIN; nên gọi trước khi hỏi PIN
+  /// để cảnh báo token sắp bị khóa.
+  static Future<ServiceResult<Pkcs11TokenInfo>> pkcs11GetTokenInfo({
+    required Pkcs11Certificate certificate,
+  }) =>
+      _pkcs11Guard(() async {
+        final Map<dynamic, dynamic>? m =
+            await _channel.invokeMethod('pkcs11GetTokenInfo', _pkcs11TokenArgs(certificate));
+        if (m == null) {
+          throw PlatformException(code: 'UNKNOWN_ERROR', message: 'Không đọc được thông tin token');
+        }
+        return Pkcs11TokenInfo.fromMap(m);
+      });
+
+  /// Ký [dataToSign] bằng khóa đi kèm [certificate] (đăng nhập → ký → đăng xuất).
   ///
-  /// [dataToSign] thường là DigestInfo (DER), ví dụ từ
-  /// [CryptoUtils.createSha256DigestInfo]; token tự thêm padding PKCS#1 v1.5.
+  /// [dataToSign] là DigestInfo (DER), ví dụ từ [CryptoUtils.createSha256DigestInfo]
+  /// — giống [generateSignature]. Khóa RSA: chữ ký PKCS#1 v1.5 (token tự thêm
+  /// padding). Khóa EC: token ký hash nằm trong DigestInfo (CKM_ECDSA), chữ ký
+  /// trả về dạng `r || s`.
+  ///
   /// [pin] rỗng chỉ dùng cho token có bàn phím/hộp thoại PIN riêng
-  /// ([Pkcs11Certificate.protectedAuthPath]).
+  /// ([Pkcs11TokenInfo.protectedAuthPath]).
   static Future<ServiceResult<({Uint8List signature, Uint8List certificate})>> pkcs11Sign({
     required Pkcs11Certificate certificate,
     required String pin,
     required Uint8List dataToSign,
   }) =>
+      _pkcs11Guard(() => _pkcs11SignWith(
+            certificate,
+            dataToSign,
+            (args) => _channel.invokeMethod('pkcs11Sign', {
+              ..._pkcs11TokenArgs(certificate),
+              'pin': pin,
+              ...args,
+            }),
+          ));
+
+  /// Giải mã [encryptedData] bằng khóa RSA đi kèm [certificate]
+  /// (RSA PKCS#1 v1.5, cơ chế CKM_RSA_PKCS) — tương đương [decryptData].
+  static Future<ServiceResult<Uint8List>> pkcs11Decrypt({
+    required Pkcs11Certificate certificate,
+    required String pin,
+    required Uint8List encryptedData,
+  }) =>
+      _pkcs11Guard(() async => _nonEmpty(
+            await _channel.invokeMethod('pkcs11Decrypt', {
+              ..._pkcs11TokenArgs(certificate),
+              'pin': pin,
+              'keyId': certificate.id,
+              'mechanism': 'RSA_PKCS',
+              'encryptedData': encryptedData,
+            }),
+            'Token không trả về dữ liệu giải mã',
+          ));
+
+  /// Mở phiên: đăng nhập token chứa [certificate] một lần để ký/giải mã
+  /// nhiều lần mà không phải nhập lại PIN. Luôn gọi [Pkcs11Session.close]
+  /// khi xong (hoặc dùng [pkcs11RunInSession]).
+  ///
+  /// Mỗi token chỉ có một phiên mở; trong lúc đó các hàm một lần
+  /// ([pkcs11Sign], [signPdfWithPkcs11]...) trên token này bị từ chối.
+  ///
+  /// Phiên tự đóng sau [idleTimeout] không dùng (giống [CardSessionApi.open]);
+  /// `null` để tắt.
+  static Future<ServiceResult<Pkcs11Session>> pkcs11OpenSession({
+    required Pkcs11Certificate certificate,
+    required String pin,
+    Duration? idleTimeout = const Duration(minutes: 5),
+  }) =>
       _pkcs11Guard(() async {
-        final Map<dynamic, dynamic>? r = await _channel.invokeMethod('pkcs11Sign', {
-          'modulePath': certificate.modulePath,
-          'tokenSerial': certificate.tokenSerial,
-          'slotId': certificate.slotId,
-          'keyId': certificate.id,
+        final int id = await _channel.invokeMethod('pkcs11OpenSession', {
+          ..._pkcs11TokenArgs(certificate),
           'pin': pin,
-          'dataToSign': dataToSign,
         });
-        final signature = r?['signature'] as Uint8List?;
-        if (signature == null || signature.isEmpty) {
-          throw PlatformException(
-              code: 'UNKNOWN_ERROR', message: 'Token không trả về chữ ký');
-        }
-        final fromToken = r?['certificate'] as Uint8List?;
-        return (
-          signature: signature,
-          certificate:
-              fromToken != null && fromToken.isNotEmpty ? fromToken : certificate.certificate,
-        );
+        return Pkcs11Session._(id, certificate, idleTimeout);
       });
 
-  /// Ký PDF bằng USB token qua PKCS#11. Phần xử lý PDF chạy trên Dart (giống
-  /// [signPdf] trên iOS/macOS); token chỉ ký một DigestInfo SHA-256.
+  /// Mở phiên, chạy [body], rồi luôn đóng phiên (kể cả khi [body] ném lỗi).
+  ///
+  /// Trả về lỗi mở phiên (ví dụ sai PIN), hoặc kết quả của [body].
+  static Future<ServiceResult<T>> pkcs11RunInSession<T>({
+    required Pkcs11Certificate certificate,
+    required String pin,
+    required Future<T> Function(Pkcs11Session session) body,
+  }) async {
+    final opened = await pkcs11OpenSession(certificate: certificate, pin: pin);
+    if (!opened.isSuccess || opened.data == null) return _failAs(opened);
+    final session = opened.data!;
+    try {
+      return ServiceResult.success(await body(session));
+    } catch (e) {
+      return ServiceResult.failure(status: CardStatus.unknownError, message: e.toString());
+    } finally {
+      await session.close();
+    }
+  }
+
+  /// Ký PDF bằng USB token qua PKCS#11 (một lần đăng nhập). Phần PDF chạy
+  /// trên Dart như [signPdf] trên iOS/macOS; hỗ trợ khóa RSA và EC (P-256,
+  /// P-384).
   static Future<ServiceResult<Uint8List>> signPdfWithPkcs11({
     required Uint8List pdfBytes,
     required Pkcs11Certificate certificate,
@@ -807,37 +900,94 @@ class Nfcsigner {
     String reason = 'Ký duyệt!',
     String location = '',
     PdfSignatureConfig? signatureConfig,
-  }) {
-    return _signPdfWith(
-      pdfBytes: pdfBytes,
-      reason: reason,
-      location: location,
-      config: signatureConfig ?? const PdfSignatureConfig(),
-      sign: (digestInfo) =>
-          pkcs11Sign(certificate: certificate, pin: pin, dataToSign: digestInfo),
-    );
-  }
+  }) =>
+      _signPdfWith(
+        pdfBytes: pdfBytes,
+        reason: reason,
+        location: location,
+        config: signatureConfig ?? const PdfSignatureConfig(),
+        sign: (digestInfo) =>
+            pkcs11Sign(certificate: certificate, pin: pin, dataToSign: digestInfo),
+      );
 
-  /// Ký XML (XML-DSig) bằng USB token qua PKCS#11.
+  /// Ký XML (XML-DSig) bằng USB token qua PKCS#11. Khóa EC tự dùng
+  /// SignatureMethod `ecdsa-sha256`.
   static Future<ServiceResult<String>> signXmlWithPkcs11({
     required String xmlContent,
     required Pkcs11Certificate certificate,
     required String pin,
     XmlSignatureConfig? signatureConfig,
-  }) async {
-    final config = signatureConfig ?? const XmlSignatureConfig();
-    final ServiceResult<({Uint8List signature, Uint8List certificate})> signed;
-    try {
-      signed = await pkcs11Sign(
-        certificate: certificate,
-        pin: pin,
-        dataToSign: XmlSigner.createDigestInfoForXml(xmlContent: xmlContent, config: config),
+  }) =>
+      _signXmlWithPkcs11(
+        xmlContent,
+        certificate,
+        signatureConfig,
+        (digestInfo) => pkcs11Sign(certificate: certificate, pin: pin, dataToSign: digestInfo),
       );
-    } catch (e) {
-      return ServiceResult.failure(status: CardStatus.unknownError, message: 'Lỗi ký XML: $e');
+
+  static Map<String, Object?> _pkcs11TokenArgs(Pkcs11Certificate c) => {
+        'modulePath': c.modulePath,
+        'tokenSerial': c.tokenSerial,
+        'slotId': c.slotId,
+      };
+
+  static Uint8List _nonEmpty(Uint8List? data, String message) {
+    if (data == null || data.isEmpty) {
+      throw PlatformException(code: 'UNKNOWN_ERROR', message: message);
     }
-    if (!signed.isSuccess || signed.data == null) return _failAs(signed);
+    return data;
+  }
+
+  /// Chọn cơ chế theo loại khóa, gọi [invoke] với keyId/mechanism/dataToSign
+  /// và đọc kết quả.
+  static Future<({Uint8List signature, Uint8List certificate})> _pkcs11SignWith(
+    Pkcs11Certificate certificate,
+    Uint8List digestInfo,
+    Future<dynamic> Function(Map<String, Object?> args) invoke,
+  ) async {
+    final Map<String, Object?> args;
+    switch (certificate.keyAlgorithm) {
+      case PublicKeyAlgorithm.rsa:
+        args = {'mechanism': 'RSA_PKCS', 'dataToSign': digestInfo};
+      case PublicKeyAlgorithm.ec:
+        args = {
+          'mechanism': 'ECDSA',
+          'dataToSign': SignatureVerifier.hashFromDigestInfo(digestInfo),
+        };
+      case PublicKeyAlgorithm.unknown:
+        throw PlatformException(
+            code: 'OPERATION_NOT_SUPPORTED', message: 'Chứng thư dùng loại khóa chưa được hỗ trợ');
+    }
+    final Map<dynamic, dynamic>? r = await invoke({'keyId': certificate.id, ...args});
+    final signature = _nonEmpty(r?['signature'] as Uint8List?, 'Token không trả về chữ ký');
+    final fromToken = r?['certificate'] as Uint8List?;
+    return (
+      signature: signature,
+      certificate:
+          fromToken != null && fromToken.isNotEmpty ? fromToken : certificate.certificate,
+    );
+  }
+
+  static Future<ServiceResult<String>> _signXmlWithPkcs11(
+    String xmlContent,
+    Pkcs11Certificate certificate,
+    XmlSignatureConfig? signatureConfig,
+    Future<ServiceResult<({Uint8List signature, Uint8List certificate})>> Function(
+            Uint8List digestInfo)
+        sign,
+  ) async {
     try {
+      var config = signatureConfig ?? const XmlSignatureConfig();
+      if (certificate.keyAlgorithm == PublicKeyAlgorithm.ec &&
+          config.signatureMethod == XmlSigner.rsaSha256) {
+        config = XmlSignatureConfig.fromMap({
+          ...config.toMap(),
+          'signatureMethod': XmlSigner.ecdsaSha256,
+        });
+      }
+      final signed = await sign(
+          XmlSigner.createDigestInfoForXml(xmlContent: xmlContent, config: config));
+      if (!signed.isSuccess || signed.data == null) return _failAs(signed);
       return ServiceResult.success(XmlSigner.signXml(
         xmlContent: xmlContent,
         signatureBytes: signed.data!.signature,
@@ -859,9 +1009,115 @@ class Nfcsigner {
         status: CardStatus.operationNotSupported,
         message: 'Ký qua PKCS#11 hiện chỉ hỗ trợ trên Windows',
       );
+    } on FormatException catch (e) {
+      return ServiceResult.failure(status: CardStatus.invalidParameters, message: e.message);
     } catch (e) {
       return ServiceResult.failure(status: CardStatus.unknownError, message: e.toString());
     }
+  }
+}
+
+/// Phiên đăng nhập USB token (PKCS#11): nhập PIN một lần, ký/giải mã nhiều
+/// lần. Tạo bằng [Nfcsigner.pkcs11OpenSession]; phải [close] khi xong.
+class Pkcs11Session {
+  Pkcs11Session._(this._id, this.certificate, this._idleTimeout) {
+    _armIdleTimer();
+  }
+
+  final int _id;
+  final Duration? _idleTimeout;
+  Timer? _idleTimer;
+  int _busy = 0;
+  bool _closed = false;
+
+  /// Chứng thư dùng mặc định cho các thao tác trong phiên.
+  final Pkcs11Certificate certificate;
+
+  bool get isClosed => _closed;
+
+  /// Ký DigestInfo — như [Nfcsigner.pkcs11Sign]. [withCertificate]: dùng khóa
+  /// của chứng thư khác trên cùng token.
+  Future<ServiceResult<({Uint8List signature, Uint8List certificate})>> sign(
+    Uint8List dataToSign, {
+    Pkcs11Certificate? withCertificate,
+  }) =>
+      Nfcsigner._pkcs11Guard(() => _run(() => Nfcsigner._pkcs11SignWith(
+            withCertificate ?? certificate,
+            dataToSign,
+            (args) => Nfcsigner._channel
+                .invokeMethod('pkcs11SessionSign', {'sessionId': _id, ...args}),
+          )));
+
+  /// Giải mã RSA PKCS#1 v1.5 — như [Nfcsigner.pkcs11Decrypt].
+  Future<ServiceResult<Uint8List>> decrypt(
+    Uint8List encryptedData, {
+    Pkcs11Certificate? withCertificate,
+  }) =>
+      Nfcsigner._pkcs11Guard(() => _run(() async => Nfcsigner._nonEmpty(
+            await Nfcsigner._channel.invokeMethod('pkcs11SessionDecrypt', {
+              'sessionId': _id,
+              'keyId': (withCertificate ?? certificate).id,
+              'mechanism': 'RSA_PKCS',
+              'encryptedData': encryptedData,
+            }),
+            'Token không trả về dữ liệu giải mã',
+          )));
+
+  /// Ký PDF — như [Nfcsigner.signPdfWithPkcs11], không hỏi lại PIN.
+  Future<ServiceResult<Uint8List>> signPdf({
+    required Uint8List pdfBytes,
+    String reason = 'Ký duyệt!',
+    String location = '',
+    PdfSignatureConfig? signatureConfig,
+  }) =>
+      Nfcsigner._signPdfWith(
+        pdfBytes: pdfBytes,
+        reason: reason,
+        location: location,
+        config: signatureConfig ?? const PdfSignatureConfig(),
+        sign: sign,
+      );
+
+  /// Ký XML — như [Nfcsigner.signXmlWithPkcs11], không hỏi lại PIN.
+  Future<ServiceResult<String>> signXml({
+    required String xmlContent,
+    XmlSignatureConfig? signatureConfig,
+  }) =>
+      Nfcsigner._signXmlWithPkcs11(xmlContent, certificate, signatureConfig, sign);
+
+  /// Đăng xuất và đóng phiên. Gọi nhiều lần không sao.
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    _idleTimer?.cancel();
+    try {
+      await Nfcsigner._channel.invokeMethod('pkcs11CloseSession', {'sessionId': _id});
+    } catch (_) {
+      // Token đã bị rút hoặc phiên đã mất: không còn gì để đóng.
+    }
+  }
+
+  /// Chạy một thao tác trên phiên: không để hẹn giờ rảnh đóng phiên giữa
+  /// chừng (người dùng có thể đang nhập PIN trên thiết bị), hẹn lại khi xong.
+  Future<T> _run<T>(Future<T> Function() op) async {
+    if (_closed) {
+      throw PlatformException(code: 'INVALID_PARAMETERS', message: 'Phiên PKCS#11 đã đóng.');
+    }
+    _busy++;
+    _idleTimer?.cancel();
+    try {
+      return await op();
+    } finally {
+      _busy--;
+      _armIdleTimer();
+    }
+  }
+
+  void _armIdleTimer() {
+    final timeout = _idleTimeout;
+    if (timeout == null || _closed || _busy > 0) return;
+    _idleTimer?.cancel();
+    _idleTimer = Timer(timeout, close);
   }
 }
 

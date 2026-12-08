@@ -149,8 +149,11 @@ struct CK_FUNCTION_LIST {
   CK_UNUSED_FN C_Encrypt;
   CK_UNUSED_FN C_EncryptUpdate;
   CK_UNUSED_FN C_EncryptFinal;
-  CK_UNUSED_FN C_DecryptInit;
-  CK_UNUSED_FN C_Decrypt;
+  CK_RV (*C_DecryptInit)(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                         CK_OBJECT_HANDLE hKey);
+  CK_RV (*C_Decrypt)(CK_SESSION_HANDLE hSession, CK_BYTE *pEncryptedData,
+                     CK_ULONG ulEncryptedDataLen, CK_BYTE *pData,
+                     CK_ULONG *pulDataLen);
   CK_UNUSED_FN C_DecryptUpdate;
   CK_UNUSED_FN C_DecryptFinal;
   CK_UNUSED_FN C_DigestInit;
@@ -183,6 +186,8 @@ typedef CK_RV (*CK_C_GetFunctionList)(CK_FUNCTION_LIST_PTR *ppFunctionList);
 #define CKR_FUNCTION_FAILED 0x006UL
 #define CKR_ARGUMENTS_BAD 0x007UL
 #define CKR_CANT_LOCK 0x00AUL
+#define CKR_ENCRYPTED_DATA_INVALID 0x040UL
+#define CKR_ENCRYPTED_DATA_LEN_RANGE 0x041UL
 #define CKR_DATA_LEN_RANGE 0x021UL
 #define CKR_DEVICE_ERROR 0x030UL
 #define CKR_DEVICE_MEMORY 0x031UL
@@ -218,6 +223,7 @@ typedef CK_RV (*CK_C_GetFunctionList)(CK_FUNCTION_LIST_PTR *ppFunctionList);
 #define CKF_USER_PIN_COUNT_LOW 0x00010000UL
 #define CKF_USER_PIN_FINAL_TRY 0x00020000UL
 #define CKF_USER_PIN_LOCKED 0x00040000UL
+#define CKF_USER_PIN_TO_BE_CHANGED 0x00080000UL
 
 #define CKU_USER 1UL
 
@@ -225,6 +231,7 @@ typedef CK_RV (*CK_C_GetFunctionList)(CK_FUNCTION_LIST_PTR *ppFunctionList);
 #define CKO_PRIVATE_KEY 0x03UL
 #define CKC_X_509 0x00UL
 #define CKK_RSA 0x00UL
+#define CKK_EC 0x03UL
 
 #define CKA_CLASS 0x000UL
 #define CKA_LABEL 0x003UL
@@ -234,5 +241,6 @@ typedef CK_RV (*CK_C_GetFunctionList)(CK_FUNCTION_LIST_PTR *ppFunctionList);
 #define CKA_ID 0x102UL
 
 #define CKM_RSA_PKCS 0x001UL
+#define CKM_ECDSA 0x1041UL
 
 #endif  // NFCSIGNER_PKCS11_MIN_H_
