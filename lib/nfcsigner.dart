@@ -7,6 +7,7 @@ import 'models/card_status.dart';
 import 'models/service_result.dart'; // Import ServiceResult
 import 'models/pdf_signature_config.dart';
 import 'models/xml_signature_config.dart';
+import 'models/pkcs11_certificate.dart';
 import 'src/xml_signer.dart';
 import 'src/pdf/cms.dart' show RsaVerifier;
 import 'src/pdf/pdf_document.dart' show PdfFormatException;
@@ -18,6 +19,7 @@ export 'models/service_result.dart';
 export 'models/card_status.dart';
 export 'models/pdf_signature_config.dart';
 export 'models/xml_signature_config.dart';
+export 'models/pkcs11_certificate.dart';
 export 'src/crypto_utils.dart';
 export 'src/xml_signer.dart';
 export 'src/card_session.dart';
@@ -738,6 +740,127 @@ class Nfcsigner {
         status: CardStatus.unknownError,
         message: 'Lỗi giải mã: $e',
       );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Ký bằng USB token qua thư viện PKCS#11 của nhà sản xuất (hiện có trên
+  // Windows). Khác các hàm ở trên (gửi APDU tới applet trên thẻ), các hàm này
+  // dùng được với mọi token có driver PKCS#11: VNPT-CA, Viettel-CA, FPT-CA...
+  // ---------------------------------------------------------------------------
+
+  /// Liệt kê các chứng thư số trên mọi USB token đang cắm. Không cần PIN.
+  ///
+  /// [modulePath] là đường dẫn file .dll PKCS#11 do nhà sản xuất token cài
+  /// kèm driver (phải cùng kiến trúc 64-bit với ứng dụng).
+  static Future<ServiceResult<List<Pkcs11Certificate>>> pkcs11ListCertificates({
+    required String modulePath,
+  }) =>
+      _pkcs11Guard(() async {
+        final List<dynamic>? list = await _channel.invokeMethod(
+            'pkcs11ListCertificates', {'modulePath': modulePath});
+        return [
+          for (final m in list ?? const [])
+            Pkcs11Certificate.fromMap(modulePath, m as Map),
+        ];
+      });
+
+  /// Ký [dataToSign] bằng khóa đi kèm [certificate] (cơ chế CKM_RSA_PKCS).
+  ///
+  /// [dataToSign] thường là DigestInfo (DER), ví dụ từ
+  /// [CryptoUtils.createSha256DigestInfo]; token tự thêm padding PKCS#1 v1.5.
+  /// [pin] rỗng chỉ dùng cho token có bàn phím/hộp thoại PIN riêng
+  /// ([Pkcs11Certificate.protectedAuthPath]).
+  static Future<ServiceResult<({Uint8List signature, Uint8List certificate})>> pkcs11Sign({
+    required Pkcs11Certificate certificate,
+    required String pin,
+    required Uint8List dataToSign,
+  }) =>
+      _pkcs11Guard(() async {
+        final Map<dynamic, dynamic>? r = await _channel.invokeMethod('pkcs11Sign', {
+          'modulePath': certificate.modulePath,
+          'tokenSerial': certificate.tokenSerial,
+          'slotId': certificate.slotId,
+          'keyId': certificate.id,
+          'pin': pin,
+          'dataToSign': dataToSign,
+        });
+        final signature = r?['signature'] as Uint8List?;
+        if (signature == null || signature.isEmpty) {
+          throw PlatformException(
+              code: 'UNKNOWN_ERROR', message: 'Token không trả về chữ ký');
+        }
+        final fromToken = r?['certificate'] as Uint8List?;
+        return (
+          signature: signature,
+          certificate:
+              fromToken != null && fromToken.isNotEmpty ? fromToken : certificate.certificate,
+        );
+      });
+
+  /// Ký PDF bằng USB token qua PKCS#11. Phần xử lý PDF chạy trên Dart (giống
+  /// [signPdf] trên iOS/macOS); token chỉ ký một DigestInfo SHA-256.
+  static Future<ServiceResult<Uint8List>> signPdfWithPkcs11({
+    required Uint8List pdfBytes,
+    required Pkcs11Certificate certificate,
+    required String pin,
+    String reason = 'Ký duyệt!',
+    String location = '',
+    PdfSignatureConfig? signatureConfig,
+  }) {
+    return _signPdfWith(
+      pdfBytes: pdfBytes,
+      reason: reason,
+      location: location,
+      config: signatureConfig ?? const PdfSignatureConfig(),
+      sign: (digestInfo) =>
+          pkcs11Sign(certificate: certificate, pin: pin, dataToSign: digestInfo),
+    );
+  }
+
+  /// Ký XML (XML-DSig) bằng USB token qua PKCS#11.
+  static Future<ServiceResult<String>> signXmlWithPkcs11({
+    required String xmlContent,
+    required Pkcs11Certificate certificate,
+    required String pin,
+    XmlSignatureConfig? signatureConfig,
+  }) async {
+    final config = signatureConfig ?? const XmlSignatureConfig();
+    final ServiceResult<({Uint8List signature, Uint8List certificate})> signed;
+    try {
+      signed = await pkcs11Sign(
+        certificate: certificate,
+        pin: pin,
+        dataToSign: XmlSigner.createDigestInfoForXml(xmlContent: xmlContent, config: config),
+      );
+    } catch (e) {
+      return ServiceResult.failure(status: CardStatus.unknownError, message: 'Lỗi ký XML: $e');
+    }
+    if (!signed.isSuccess || signed.data == null) return _failAs(signed);
+    try {
+      return ServiceResult.success(XmlSigner.signXml(
+        xmlContent: xmlContent,
+        signatureBytes: signed.data!.signature,
+        certificateBytes: signed.data!.certificate,
+        config: config,
+      ));
+    } catch (e) {
+      return ServiceResult.failure(status: CardStatus.unknownError, message: 'Lỗi ký XML: $e');
+    }
+  }
+
+  static Future<ServiceResult<T>> _pkcs11Guard<T>(Future<T> Function() body) async {
+    try {
+      return ServiceResult.success(await body());
+    } on PlatformException catch (e) {
+      return ServiceResult.fromPlatformException(e);
+    } on MissingPluginException {
+      return ServiceResult.failure(
+        status: CardStatus.operationNotSupported,
+        message: 'Ký qua PKCS#11 hiện chỉ hỗ trợ trên Windows',
+      );
+    } catch (e) {
+      return ServiceResult.failure(status: CardStatus.unknownError, message: e.toString());
     }
   }
 }

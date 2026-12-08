@@ -6,6 +6,7 @@
 #define NOMINMAX // Ngăn chặn định nghĩa min và max từ windows.h
 
 #include "nfcsigner_plugin.h"
+#include "pkcs11/pkcs11_signer.h"
 
 #include <windows.h>
 #include <tchar.h>
@@ -305,6 +306,11 @@ void NfcsignerPlugin::HandleMethodCall(
     HandleSignPdf(args, std::move(result));
   } else if (method_call.method_name().compare("decryptData") == 0) {
     HandleDecryptData(args, std::move(result));
+  } else if (method_call.method_name().compare("pkcs11ListCertificates") ==
+             0) {
+    HandlePkcs11ListCertificates(args, std::move(result));
+  } else if (method_call.method_name().compare("pkcs11Sign") == 0) {
+    HandlePkcs11Sign(args, std::move(result));
   } else if (method_call.method_name().compare("getPlatformVersion") == 0) {
     std::ostringstream version_stream;
     version_stream << "Windows ";
@@ -1336,6 +1342,141 @@ void NfcsignerPlugin::HandleDecryptData(
         std::vector<uint8_t> decrypted_data(decrypt_resp.begin(),
                                             decrypt_resp.end() - 2);
         shared_result->Success(flutter::EncodableValue(decrypted_data));
+      },
+      shared_result);
+}
+// ============================================================================
+// Ký qua thư viện PKCS#11 (.dll) của nhà sản xuất USB token.
+// Không dùng PC/SC/APDU: driver của token lo việc giao tiếp với thiết bị.
+// ============================================================================
+namespace {
+
+std::string ArgString(const flutter::EncodableMap &args, const char *key) {
+  auto it = args.find(flutter::EncodableValue(key));
+  if (it == args.end())
+    return "";
+  if (const auto *v = std::get_if<std::string>(&it->second))
+    return *v;
+  return "";
+}
+
+std::vector<uint8_t> ArgBytes(const flutter::EncodableMap &args,
+                              const char *key) {
+  auto it = args.find(flutter::EncodableValue(key));
+  if (it == args.end())
+    return {};
+  if (const auto *v = std::get_if<std::vector<uint8_t>>(&it->second))
+    return *v;
+  return {};
+}
+
+// Số nguyên từ Dart đến dưới dạng int32 hoặc int64 tuỳ độ lớn.
+bool ArgInt(const flutter::EncodableMap &args, const char *key, int64_t *out) {
+  auto it = args.find(flutter::EncodableValue(key));
+  if (it == args.end())
+    return false;
+  if (const auto *v = std::get_if<int32_t>(&it->second)) {
+    *out = *v;
+    return true;
+  }
+  if (const auto *v = std::get_if<int64_t>(&it->second)) {
+    *out = *v;
+    return true;
+  }
+  return false;
+}
+
+// Chạy thao tác PKCS#11 trên luồng nền (driver có thể chờ người dùng nhập
+// PIN trên thiết bị) và chuyển lỗi thành PlatformException.
+template <typename Func>
+void Pkcs11Operation(
+    Func &&operation,
+    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  std::thread([op = std::forward<Func>(operation), result]() mutable {
+    try {
+      result->Success(op());
+    } catch (const pkcs11::Pkcs11Error &e) {
+      flutter::EncodableMap details;
+      if (e.rv() != 0) {
+        details[flutter::EncodableValue("ckr")] =
+            flutter::EncodableValue(static_cast<int64_t>(e.rv()));
+      }
+      result->Error(e.code(), e.what(), flutter::EncodableValue(details));
+    } catch (const std::exception &e) {
+      result->Error("UNKNOWN_ERROR", e.what());
+    } catch (...) {
+      result->Error("UNKNOWN_ERROR", "Lỗi không xác định khi dùng PKCS#11");
+    }
+  }).detach();
+}
+
+} // namespace
+
+void NfcsignerPlugin::HandlePkcs11ListCertificates(
+    const flutter::EncodableMap *args,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  const std::string module_path =
+      args ? ArgString(*args, "modulePath") : std::string();
+  auto shared_result =
+      std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
+          result.release());
+  Pkcs11Operation(
+      [module_path]() {
+        flutter::EncodableList list;
+        for (const auto &c : pkcs11::ListCertificates(module_path)) {
+          list.emplace_back(flutter::EncodableMap{
+              {flutter::EncodableValue("slotId"),
+               flutter::EncodableValue(static_cast<int64_t>(c.slot_id))},
+              {flutter::EncodableValue("tokenLabel"),
+               flutter::EncodableValue(c.token_label)},
+              {flutter::EncodableValue("tokenSerial"),
+               flutter::EncodableValue(c.token_serial)},
+              {flutter::EncodableValue("tokenManufacturer"),
+               flutter::EncodableValue(c.token_manufacturer)},
+              {flutter::EncodableValue("tokenModel"),
+               flutter::EncodableValue(c.token_model)},
+              {flutter::EncodableValue("protectedAuthPath"),
+               flutter::EncodableValue(c.protected_auth_path)},
+              {flutter::EncodableValue("label"),
+               flutter::EncodableValue(c.label)},
+              {flutter::EncodableValue("id"), flutter::EncodableValue(c.id)},
+              {flutter::EncodableValue("certificate"),
+               flutter::EncodableValue(c.der)},
+          });
+        }
+        return flutter::EncodableValue(list);
+      },
+      shared_result);
+}
+
+void NfcsignerPlugin::HandlePkcs11Sign(
+    const flutter::EncodableMap *args,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  const flutter::EncodableMap a = args ? *args : flutter::EncodableMap();
+  pkcs11::SignRequest req;
+  req.module_path = ArgString(a, "modulePath");
+  req.token_serial = ArgString(a, "tokenSerial");
+  int64_t slot = 0;
+  if (ArgInt(a, "slotId", &slot) && slot >= 0) {
+    req.has_slot_id = true;
+    req.slot_id = static_cast<unsigned long>(slot);
+  }
+  req.key_id = ArgBytes(a, "keyId");
+  req.pin = ArgString(a, "pin");
+  req.data = ArgBytes(a, "dataToSign");
+
+  auto shared_result =
+      std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
+          result.release());
+  Pkcs11Operation(
+      [req = std::move(req)]() {
+        auto r = pkcs11::Sign(req);
+        return flutter::EncodableValue(flutter::EncodableMap{
+            {flutter::EncodableValue("signature"),
+             flutter::EncodableValue(r.signature)},
+            {flutter::EncodableValue("certificate"),
+             flutter::EncodableValue(r.certificate)},
+        });
       },
       shared_result);
 }

@@ -10,8 +10,6 @@ import 'package:nfcsigner/src/pdf/pdf_document.dart';
 
 import 'test_rsa.dart';
 
-// Certificate tự ký chỉ dùng cho test.
-const _certB64 = 'MIIDEzCCAfugAwIBAgIUdrFL/PIK662nrBhxH16nD/cS7FkwDQYJKoZIhvcNAQELBQAwGTEXMBUGA1UEAwwObmZjc2lnbmVyIHRlc3QwHhcNMjYxMTE2MDkyMTU0WhcNMzYxMTEzMDkyMTU0WjAZMRcwFQYDVQQDDA5uZmNzaWduZXIgdGVzdDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBANKsBoOVjTb8o38TS8NXN84eRowcGJfcNfdeEmLbBOXlz3pkF/5GFDlPEky5prTo8CEfyiPEYB/z4pAsIkKgZjq08bKwccEqG0WdT+ZTalZSu1/k3sbPTmj60Toj93H+pHwyFo/M54QK/jnU70nNvlv/KE1cIiHcXSCV0HUaPhcu0RgNLhgTNF13VuSYZmANAaVkJA635mAZBmSJOL4JiM/G63pobcbQyatbShUBULZm5y+2AVNtcJes0lgya9IMroP+h0fJ54Q55Pj2rpXWPq+1GWrY62FD4/N9RdXmi5S6X0ukGD/rpUH9y8B6ks5fZJHp2J4134uIMmz2Rq65y5ECAwEAAaNTMFEwHQYDVR0OBBYEFHSSZMhASlbsMbgEhSHgfXnEgE8XMB8GA1UdIwQYMBaAFHSSZMhASlbsMbgEhSHgfXnEgE8XMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEBALY7TxRq78j1x877Y9MotkQU4EshNpnY07oTQHDYUxewuXO1GEuC9FpLOV8Oxj/SpaV38QAWRc0p/vhwczbH8FdU0kTNSUToM9DDrmgt7+wU7HvCDEYTxG2mWfjCWgt/HpYluEfwwPQQr815VKnT7LLRo855F94tNPhCfyiO+fep2ey1YgZYShdzyYnW/wPpPB9O+s5cfT3uSpVKfiwBiTbhQ2w/79L+9+zQRnjGIJgQu5a4H90S7Aj64kAXX0MnIScBosZ+zcFFgTvS2y1WShPAWVIGmwd2o+l6TyDB4+NrCuLij3syqFjrwnQiH2KaQyhIHsEvzyf9gpcEpdg0oHk=';
 const _pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAYAAACzzX7wAAAAEklEQVR4nGM4ISf3Hx9moL0CAI/kQGElaeV9AAAAAElFTkSuQmCC';
 
 /// PDF tối thiểu (xref cổ điển) với [pages] trang.
@@ -52,7 +50,7 @@ void main() {
   });
 
   test('ký PDF bằng Dart: ByteRange, messageDigest và DigestInfo gửi thẻ khớp nhau', () async {
-    final cert = base64.decode(_certB64);
+    final cert = base64.decode(testCertB64);
     Uint8List? sentToCard;
     var calls = 0;
     messenger.setMockMethodCallHandler(channel, (call) async {
@@ -124,7 +122,7 @@ void main() {
       final di = (call.arguments as Map)['dataToSign'] as Uint8List;
       final wrong = Uint8List.fromList(di)..[di.length - 1] ^= 1;
       return {
-        'certificate': _certB64,
+        'certificate': testCertB64,
         'signature': base64.encode(testRsaSign(wrong)),
       };
     });
@@ -186,7 +184,7 @@ void main() {
 
       // MSSP: Base64Signature (base64) và certificate base64 hai lớp (vgca.mssp.jar).
       final sigB64 = utf8.encode(base64.encode(testRsaSign(restored.dataToBeSigned)));
-      final certB64x2 = utf8.encode(base64.encode(utf8.encode(_certB64)));
+      final certB64x2 = utf8.encode(base64.encode(utf8.encode(testCertB64)));
       final r = Nfcsigner.completePdfSignature(
         prepared: restored,
         signature: Uint8List.fromList(sigB64),
@@ -215,7 +213,7 @@ void main() {
       final r = Nfcsigner.completePdfSignature(
         prepared: prepared,
         signature: testRsaSign(wrong),
-        certificate: base64.decode(_certB64),
+        certificate: base64.decode(testCertB64),
       );
       expect(r.isSuccess, isFalse);
       expect(r.data, isNull);
@@ -237,7 +235,7 @@ void main() {
       final r = Nfcsigner.completePdfSignature(
         prepared: tampered,
         signature: testRsaSign(prepared.dataToBeSigned),
-        certificate: base64.decode(_certB64),
+        certificate: base64.decode(testCertB64),
       );
       expect(r.status, CardStatus.invalidParameters);
     });

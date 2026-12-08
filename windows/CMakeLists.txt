@@ -23,6 +23,9 @@ set(PLUGIN_NAME "nfcsigner_plugin")
 list(APPEND PLUGIN_SOURCES
   "nfcsigner_plugin.cpp"
   "nfcsigner_plugin.h"
+  "pkcs11/pkcs11_min.h"
+  "pkcs11/pkcs11_signer.h"
+  "pkcs11/pkcs11_signer.cpp"
 )
 
 # --- TÌM KIẾM CÁC THƯ VIỆN ĐÃ CÀI ĐẶT QUA VCPKG ---

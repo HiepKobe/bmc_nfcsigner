@@ -165,6 +165,7 @@ class _MyCardScreenState extends State<MyCardScreen> {
 | `signXml` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `CardPrompt.events` (lời nhắc chạm thẻ) | ✅ | (sheet hệ thống) | — | — | — |
 | `CardReaderState` | ✅ | `attached` | — | `attached` | `attached` |
+| USB token qua PKCS#11 (`pkcs11ListCertificates`, `signPdfWithPkcs11`, `signXmlWithPkcs11`, `pkcs11Sign`) | — | — | — | ✅ | — |
 
 "—" nghĩa là chưa hỗ trợ: hàm trả `CardStatus.operationNotSupported`, không bao giờ giả vờ thành công.
 
@@ -217,6 +218,41 @@ if (signed.isSuccess) File('signed.pdf').writeAsBytesSync(signed.data!);
 * `prepared.hash` là SHA-256 thô (32 byte) cho dịch vụ ký chỉ nhận hash.
 * Chữ ký được kiểm tra với certificate trước khi ghi; sai dữ liệu hoặc sai certificate trả lỗi thay vì tạo PDF hỏng.
 
+## 🔑 Ký bằng USB token qua PKCS#11 (Windows)
+
+Các hàm ở trên gửi APDU trực tiếp tới applet trên thẻ nên chỉ dùng được với thẻ BMC/OpenPGP. Token của các CA (VNPT-CA, Viettel-CA, FPT-CA, BKAV-CA…) chỉ cho truy cập qua thư viện PKCS#11 (file `.dll`) mà nhà sản xuất cài kèm driver. Nhóm hàm `...Pkcs11` nạp thư viện đó và ký qua `C_Sign` (cơ chế `CKM_RSA_PKCS`).
+
+```dart
+// Đường dẫn .dll PKCS#11 của token: xem thư mục cài driver hoặc tài liệu của nhà cung cấp.
+const module = r'C:\Windows\System32\<thu_vien_pkcs11_cua_token>.dll';
+
+// 1. Liệt kê chứng thư trên các token đang cắm (không cần PIN).
+final list = await Nfcsigner.pkcs11ListCertificates(modulePath: module);
+if (!list.isSuccess) return print(list.message);
+for (final c in list.data!) {
+  print('${c.subjectCommonName} — ${c.issuerCommonName}, hết hạn ${c.notAfter}');
+}
+final cert = list.data!.firstWhere((c) => c.isValidNow);
+
+// 2. Ký PDF (phần PDF chạy bằng Dart, token chỉ ký DigestInfo SHA-256).
+final signed = await Nfcsigner.signPdfWithPkcs11(
+  pdfBytes: pdf,
+  certificate: cert,
+  pin: pin,
+  reason: 'Phê duyệt',
+  signatureConfig: PdfSignatureConfig(signerName: cert.subjectCommonName),
+);
+
+// Hoặc ký XML / ký DigestInfo tuỳ ý:
+await Nfcsigner.signXmlWithPkcs11(xmlContent: xml, certificate: cert, pin: pin);
+await Nfcsigner.pkcs11Sign(certificate: cert, pin: pin, dataToSign: digestInfo);
+```
+
+* Thư viện `.dll` phải là bản **64-bit** (cùng kiến trúc với ứng dụng Flutter). Nạp sai kiến trúc trả `invalidParameters` kèm thông báo rõ.
+* Token được tìm lại theo số serial nên rút/cắm lại giữa hai bước vẫn ký đúng token; khóa được chọn theo `CKA_ID` của chứng thư.
+* Sai PIN trả `CardStatus.authError`, thông báo kèm số lần thử còn lại nếu driver cho biết. Token có bàn phím/hộp thoại PIN riêng (`cert.protectedAuthPath`) có thể truyền `pin: ''`.
+* Hiện chỉ hỗ trợ khóa RSA. Thư viện được giữ nạp suốt vòng đời ứng dụng; mọi thao tác PKCS#11 chạy tuần tự trên luồng nền.
+
 ## 📚 API Chi tiết
 
 ### Lớp chính
@@ -231,10 +267,12 @@ if (signed.isSuccess) File('signed.pdf').writeAsBytesSync(signed.data!);
 * `Future<ServiceResult<Uint8List>> signPdf(...)`
 * `Future<ServiceResult<String>> signXml(...)`
 * `CardSessionApi.open(...)`, `CardSessionApi.getPinRetryCounter(...)`
+* `pkcs11ListCertificates(...)`, `pkcs11Sign(...)`, `signPdfWithPkcs11(...)`, `signXmlWithPkcs11(...)` (Windows)
 
 ### Các `enum` và `Model`
 * `KeyRole`: `sig`, `dec`, `aut`, `sm`.
 * `CardStatus`: `ok`, `communicationError`, `authError`, và nhiều trạng thái lỗi chi tiết khác.
+* `Pkcs11Certificate`: chứng thư trên USB token (token, slot, `CKA_ID`, DER, chủ thể, bên cấp, hạn dùng).
 * `ServiceResult<T>`: Lớp chứa kết quả trả về, bao gồm `data`, `status`, `message`, `sw1`, `sw2`.
 
 ## 🐛 Báo lỗi và Đóng góp

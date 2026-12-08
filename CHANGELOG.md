@@ -15,6 +15,7 @@
 * Nền tảng chưa hỗ trợ một hàm trả `CardStatus.operationNotSupported` thay vì `unknownError`.
 
 ### Tính năng
+* Windows: ký bằng mọi USB token có driver PKCS#11 (VNPT-CA, Viettel-CA…): `Nfcsigner.pkcs11ListCertificates`, `pkcs11Sign`, `signPdfWithPkcs11`, `signXmlWithPkcs11`, model `Pkcs11Certificate`.
 * Ký PDF bằng chữ ký từ dịch vụ ngoài (SIM-PKI/MSSP…): `Nfcsigner.preparePdfSignature` trả DigestInfo cần ký, `Nfcsigner.completePdfSignature` ghép chữ ký + certificate vào PDF. `PdfPreparedSignature` lưu/khôi phục được bằng JSON.
 * Chữ ký (thẻ hoặc dịch vụ ngoài) được kiểm tra bằng khoá công khai trong certificate trước khi ghi vào PDF.
 * Android: `internalAuthenticate`, `getPinRetryCounter`, `isCardReaderAttached`, sự kiện `CardPrompt.events` và `CardReaderState.changes`.
