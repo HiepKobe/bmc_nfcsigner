@@ -138,6 +138,12 @@ class PdfSigningHelper(private val context: Context) {
         configureVisualAppearance(signer, appearance, config, location)
     }
 
+    /**
+     * Ảnh chữ ký bên trái, thông tin bên phải; cả hai căn giữa theo chiều dọc.
+     * Mẫu "Chỉ hình ảnh": ảnh giữa khung. Không có ảnh: chỉ khối chữ, căn giữa
+     * theo chiều dọc. Ảnh giữ tỉ lệ, vừa trong ô signatureImageWidth x
+     * signatureImageHeight (phía Dart đã cắt viền trong suốt quanh nét ký).
+     */
     private fun configureVisualAppearance(
         signer: com.itextpdf.signatures.PdfSigner,
         appearance: PdfSignatureAppearance,
@@ -147,33 +153,35 @@ class PdfSigningHelper(private val context: Context) {
         val n2 = appearance.layer2
         val canvas = com.itextpdf.kernel.pdf.canvas.PdfCanvas(n2, signer.document)
 
-        // Load fonts
-        val fontRegular = loadFont("fonts/Helvetica.ttf")
-        val fontBold = loadFont("fonts/Helvetica-Bold.ttf")
-
         val rect = appearance.pageRect
         val padding = 5f
         var textX = padding
-        var textBlockWidth = rect.width - padding * 2
+        var imageOnly = false
 
-        // Add signature image if available (draw on same layer as text for 2-column layout)
         config.signatureImage?.let { imageBytes ->
             try {
                 val imageData = ImageDataFactory.create(imageBytes)
                 appearance.signatureGraphic = imageData
-                appearance.renderingMode = PdfSignatureAppearance.RenderingMode.GRAPHIC_AND_DESCRIPTION
+                imageOnly = config.imageOnly
+                appearance.renderingMode = if (imageOnly)
+                    PdfSignatureAppearance.RenderingMode.GRAPHIC
+                else
+                    PdfSignatureAppearance.RenderingMode.GRAPHIC_AND_DESCRIPTION
 
-                // Draw image on layer2 (same as text) — left column
-                val imgWidth = config.signatureImageWidth
-                val imgHeight = config.signatureImageHeight
-                val imgX = padding
-                val imgY = (rect.height - imgHeight) / 2f
+                // Giữ tỉ lệ ảnh, vừa trong ô ảnh và trong khung (có chữ: tối đa nửa trái).
+                val boxW = config.signatureImageWidth
+                    .coerceIn(1f, maxOf(1f, if (imageOnly) rect.width - 2 * padding else rect.width / 2))
+                val boxH = config.signatureImageHeight.coerceIn(1f, maxOf(1f, rect.height - 2 * padding))
+                val ratio = minOf(boxW / imageData.width, boxH / imageData.height)
+                val drawW = imageData.width * ratio
+                val drawH = imageData.height * ratio
+                val imgX = if (imageOnly) (rect.width - drawW) / 2f else padding
+                val imgY = (rect.height - drawH) / 2f
 
-                canvas.addImageWithTransformationMatrix(imageData, imgWidth, 0f, 0f, imgHeight, imgX, imgY)
+                canvas.addImageWithTransformationMatrix(imageData, drawW, 0f, 0f, drawH, imgX, imgY)
 
-                // Text starts in right column
-                textX = imgWidth + padding * 2
-                textBlockWidth = rect.width - textX - padding
+                // Chữ bắt đầu ngay sau phần ảnh thật sự vẽ ra.
+                textX = imgX + drawW + padding
             } catch (e: Exception) {
                 logger.debug("Failed to set signature image: ${e.message}")
                 appearance.renderingMode = PdfSignatureAppearance.RenderingMode.DESCRIPTION
@@ -182,8 +190,11 @@ class PdfSigningHelper(private val context: Context) {
             appearance.renderingMode = PdfSignatureAppearance.RenderingMode.DESCRIPTION
         }
 
-        // Draw text information
-        drawSignatureText(canvas, config, location, fontRegular, fontBold, rect, textX, textBlockWidth)
+        if (!imageOnly) {
+            val fontRegular = loadFont("fonts/Helvetica.ttf")
+            val fontBold = loadFont("fonts/Helvetica-Bold.ttf")
+            drawSignatureText(canvas, config, location, fontRegular, fontBold, rect, textX)
+        }
         canvas.release()
     }
 
@@ -194,49 +205,35 @@ class PdfSigningHelper(private val context: Context) {
         fontRegular: com.itextpdf.kernel.font.PdfFont,
         fontBold: com.itextpdf.kernel.font.PdfFont,
         rect: Rectangle,
-        startX: Float,
-        maxWidth: Float
+        startX: Float
     ) {
-        val lineHeight = 12f
-        var currentY = rect.height - lineHeight
+        data class Line(val text: String, val font: com.itextpdf.kernel.font.PdfFont, val size: Float)
 
-        // Signer name (bold)
-        config.signerName?.let { name ->
-            canvas.beginText()
-                .setFontAndSize(fontBold, 9f)
-                .moveText(startX.toDouble(), currentY.toDouble())
-                .showText(name)
-                .endText()
-            currentY -= lineHeight
+        val lines = buildList {
+            config.signerName?.takeIf { it.isNotEmpty() }?.let { add(Line(it, fontBold, 9f)) }
+            config.signDate?.let { add(Line("Ngày: ${formatDate(it)}", fontRegular, 7f)) }
+            config.contact?.let { add(Line("Email: $it", fontRegular, 7f)) }
+            add(Line("Location: $location", fontRegular, 7f))
         }
 
-        // Sign date
-        config.signDate?.let { dateStr ->
-            val formattedDate = formatDate(dateStr)
-            canvas.beginText()
-                .setFontAndSize(fontRegular, 7f)
-                .moveText(startX.toDouble(), currentY.toDouble())
-                .showText("Ngày: $formattedDate")
-                .endText()
-            currentY -= lineHeight
-        }
+        // Khoảng cách giữa hai đường chân chữ liên tiếp.
+        val lineStep = 12f
+        fun ascent(l: Line) = l.font.fontProgram.fontMetrics.ascender * l.size / 1000f
+        fun descent(l: Line) = -l.font.fontProgram.fontMetrics.descender * l.size / 1000f
 
-        // Contact/Email
-        config.contact?.let { contact ->
-            canvas.beginText()
-                .setFontAndSize(fontRegular, 7f)
-                .moveText(startX.toDouble(), currentY.toDouble())
-                .showText("Email: $contact")
-                .endText()
-            currentY -= lineHeight
-        }
+        // Khối chữ: từ đỉnh dòng đầu (ascent) tới đáy dòng cuối (descent),
+        // đặt sao cho tâm khối trùng tâm khung theo chiều dọc.
+        val blockHeight = ascent(lines.first()) + (lines.size - 1) * lineStep + descent(lines.last())
+        var baseline = (rect.height + blockHeight) / 2f - ascent(lines.first())
 
-        // Location
-        canvas.beginText()
-            .setFontAndSize(fontRegular, 7f)
-            .moveText(startX.toDouble(), currentY.toDouble())
-            .showText("Location: ${location ?: "N/A"}")
-            .endText()
+        for (line in lines) {
+            canvas.beginText()
+                .setFontAndSize(line.font, line.size)
+                .moveText(startX.toDouble(), baseline.toDouble())
+                .showText(line.text)
+                .endText()
+            baseline -= lineStep
+        }
     }
 
     private fun sha256DigestInfo(data: ByteArray): ByteArray {

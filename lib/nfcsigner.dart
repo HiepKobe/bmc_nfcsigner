@@ -335,7 +335,7 @@ class Nfcsigner {
         'keyIndex': keyIndex,
         'reason': reason,
         'location': location,
-        'signatureConfig': signatureConfig?.toMap(),
+        'signatureConfig': await _nativeSignatureConfig(signatureConfig),
         // Giữ khoá này cho lớp native cũ; lớp native mới bỏ qua nó.
         // ignore: deprecated_member_use_from_same_package
         'pdfHashBytes': pdfHashBytes ?? Uint8List(0),
@@ -630,19 +630,35 @@ class Nfcsigner {
   static ServiceResult<T> _failAs<T>(ServiceResult<Object?> r) => ServiceResult.failure(
       status: r.status, message: r.message, sw1: r.sw1, sw2: r.sw2);
 
+  /// Cấu hình gửi xuống lớp native (Android: iText, Windows: PoDoFo): ảnh chữ
+  /// ký đã cắt viền trong suốt / trắng và cờ "Chỉ hình ảnh" đã xác định, để
+  /// mọi nền tảng căn ảnh và chữ giống bộ vẽ Dart.
+  static Future<Map<String, dynamic>?> _nativeSignatureConfig(PdfSignatureConfig? config) async {
+    if (config == null) return null;
+    final map = config.toMap();
+    final image = config.signatureImage;
+    if (image != null && image.isNotEmpty) {
+      map['signatureImage'] = await SignatureAppearanceRenderer.trimToInk(image);
+    }
+    map['imageOnly'] = config.isImageOnly;
+    return map;
+  }
+
   static Future<PdfSignatureField> _signatureField(
       PdfSignatureConfig config, String reason, String location, DateTime signDate) async {
     String two(int v) => v.toString().padLeft(2, '0');
     final dateText = '${two(signDate.day)}/${two(signDate.month)}/${signDate.year} '
         '${two(signDate.hour)}:${two(signDate.minute)}:${two(signDate.second)}';
 
+    final imageOnly = config.isImageOnly;
     final appearance = await SignatureAppearanceRenderer.render(
       width: config.width,
       height: config.height,
       signatureImage: config.signatureImage,
       imageWidth: config.signatureImageWidth,
       imageHeight: config.signatureImageHeight,
-      lines: [
+      imageOnly: imageOnly,
+      lines: imageOnly ? const [] : [
         if (config.signerName?.isNotEmpty == true) 'Ký bởi: ${config.signerName}',
         'Ngày ký: $dateText',
         if (reason.isNotEmpty) 'Lý do: $reason',

@@ -14,6 +14,17 @@ class PdfSignatureConfig {
   final String? signerName;
   final DateTime? signDate;
 
+  /// Mẫu "Chỉ hình ảnh": chỉ vẽ ảnh chữ ký, lấp vừa khung (giữ tỉ lệ), không
+  /// kèm chữ và viền. Cần [signatureImage].
+  ///
+  /// [signerName] rỗng (`''`, không phải `null`) kèm ảnh cũng được hiểu là mẫu
+  /// này — cách các app đang gọi plugin vẫn dùng để báo "không vẽ chữ".
+  final bool imageOnly;
+
+  /// Có vẽ theo mẫu "Chỉ hình ảnh" hay không (xem [imageOnly]).
+  bool get isImageOnly =>
+      signatureImage?.isNotEmpty == true && (imageOnly || signerName == '');
+
   const PdfSignatureConfig({
     this.x = 36.0,
     this.y = 700.0,
@@ -26,6 +37,7 @@ class PdfSignatureConfig {
     this.contact,
     this.signerName,
     this.signDate,
+    this.imageOnly = false,
   });
 
   Map<String, dynamic> toMap() {
@@ -40,6 +52,7 @@ class PdfSignatureConfig {
       'signatureImageHeight': signatureImageHeight,
       'contact': contact,
       'signerName': signerName,
+      'imageOnly': imageOnly,
       'signDate': signDate != null
           ? '${signDate!.day.toString().padLeft(2, '0')}/${signDate!.month.toString().padLeft(2, '0')}/${signDate!.year} ${signDate!.hour.toString().padLeft(2, '0')}:${signDate!.minute.toString().padLeft(2, '0')}:${signDate!.second.toString().padLeft(2, '0')}'
           : null,
@@ -58,6 +71,7 @@ class PdfSignatureConfig {
       signatureImageHeight: map['signatureImageHeight']?.toDouble() ?? 50.0,
       contact: map['contact'],
       signerName: map['signerName'],
+      imageOnly: map['imageOnly'] == true,
     );
   }
 }

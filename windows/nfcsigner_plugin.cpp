@@ -807,6 +807,7 @@ void NfcsignerPlugin::HandleSignPdf(
           auto config_iter =
               copied_args.find(flutter::EncodableValue("signatureConfig"));
           std::vector<uint8_t> signatureImageBytes;
+          bool imageOnly = false; // mẫu "Chỉ hình ảnh"
           double signatureImageWidth = 50.0, signatureImageHeight = 50.0;
           std::string signDate;
           if (config_iter != copied_args.end() &&
@@ -835,6 +836,11 @@ void NfcsignerPlugin::HandleSignPdf(
                 flutter::EncodableValue("signatureImageHeight"));
             auto signDate_iter =
                 signatureConfig.find(flutter::EncodableValue("signDate"));
+            auto imageOnly_iter =
+                signatureConfig.find(flutter::EncodableValue("imageOnly"));
+            if (imageOnly_iter != signatureConfig.end() &&
+                std::holds_alternative<bool>(imageOnly_iter->second))
+              imageOnly = std::get<bool>(imageOnly_iter->second);
 
             if (x_iter != signatureConfig.end() &&
                 std::holds_alternative<double>(x_iter->second))
@@ -950,7 +956,8 @@ void NfcsignerPlugin::HandleSignPdf(
             painter.GraphicsState.SetLineWidth(1.0);
 
             const bool hasImage = !signatureImageBytes.empty();
-            const bool hasText = !signerName.empty();
+            // Mẫu "Chỉ hình ảnh": cờ imageOnly, hoặc tên người ký rỗng.
+            const bool hasText = !signerName.empty() && !(imageOnly && hasImage);
 
             double img_w = 0.0;
             double img_h = 0.0;
@@ -965,39 +972,30 @@ void NfcsignerPlugin::HandleSignPdf(
                     reinterpret_cast<const char *>(signatureImageBytes.data()),
                     signatureImageBytes.size()));
                 if (image->GetWidth() > 0 && image->GetHeight() > 0) {
-                  img_w = signatureImageWidth > 0 ? signatureImageWidth : 60.0;
-                  img_h =
+                  // Ô ảnh: kích thước truyền vào, giới hạn trong khung
+                  // (có chữ: tối đa 35% chiều rộng, chừa chỗ cho chữ).
+                  double box_w =
+                      signatureImageWidth > 0 ? signatureImageWidth : 60.0;
+                  double box_h =
                       signatureImageHeight > 0 ? signatureImageHeight : 50.0;
+                  const double max_w =
+                      hasText ? (std::min)(width * 0.35,
+                                           (std::max)(10.0, width - 90.0))
+                              : width - 8.0;
+                  box_w = (std::max)(1.0, (std::min)(box_w, max_w));
+                  box_h = (std::max)(1.0, (std::min)(box_h, height - 6.0));
 
-                  if (hasText) {
-                    double max_w = (std::min)(width * 0.35,
-                                              (std::max)(10.0, width - 90.0));
-                    if (img_w > max_w) {
-                      double ratio = max_w / img_w;
-                      img_w = max_w;
-                      img_h *= ratio;
-                    }
-                    if (img_h > height - 6.0) {
-                      double ratio = (height - 6.0) / img_h;
-                      img_h = height - 6.0;
-                      img_w *= ratio;
-                    }
-                    img_x = 4.0;
-                    img_y = (height - img_h) / 2.0;
-                  } else {
-                    if (img_w > width - 8.0) {
-                      double ratio = (width - 8.0) / img_w;
-                      img_w = width - 8.0;
-                      img_h *= ratio;
-                    }
-                    if (img_h > height - 6.0) {
-                      double ratio = (height - 6.0) / img_h;
-                      img_h = height - 6.0;
-                      img_w *= ratio;
-                    }
-                    img_x = (width - img_w) / 2.0;
-                    img_y = (height - img_h) / 2.0;
-                  }
+                  // Giữ tỉ lệ ảnh (không kéo giãn), vừa trong ô ảnh.
+                  const double iw = static_cast<double>(image->GetWidth());
+                  const double ih = static_cast<double>(image->GetHeight());
+                  const double fit = (std::min)(box_w / iw, box_h / ih);
+                  img_w = iw * fit;
+                  img_h = ih * fit;
+
+                  // Có chữ: sát lề trái; chỉ ảnh: giữa khung. Luôn căn giữa
+                  // theo chiều dọc.
+                  img_x = hasText ? 4.0 : (width - img_w) / 2.0;
+                  img_y = (height - img_h) / 2.0;
 
                   double scale_x = img_w / image->GetWidth();
                   double scale_y = img_h / image->GetHeight();
@@ -1151,9 +1149,20 @@ void NfcsignerPlugin::HandleSignPdf(
                   totalTextHeight = lines.size() * lineHeight;
                 }
 
-                double start_y = (height + totalTextHeight) / 2.0 - fontSize;
-                if (start_y > height - 3.0)
-                  start_y = height - 3.0;
+                // Căn giữa khối chữ theo chiều dọc: từ đỉnh dòng đầu (ascent)
+                // tới đáy dòng cuối (descent) — số đo của Arial (hhea, đơn vị
+                // cỡ chữ), cùng trục giữa với ảnh chữ ký.
+                const double kAscent = 0.905, kDescent = 0.212;
+                const double blockHeight =
+                    lines.empty()
+                        ? 0.0
+                        : fontSize * (kAscent + kDescent) +
+                              (lines.size() - 1) * lineHeight;
+                double start_y =
+                    (height + blockHeight) / 2.0 - fontSize * kAscent;
+                // Khối chữ cao hơn khung: giữ dòng đầu trong khung.
+                if (start_y > height - 2.0 - fontSize * kAscent)
+                  start_y = height - 2.0 - fontSize * kAscent;
 
                 double current_y = start_y;
                 for (const auto &line : lines) {

@@ -11,7 +11,9 @@ data class SignatureConfig(
     val signatureImage: ByteArray? = null,
     val contact: String? = null,
     val signerName: String? = null,
-    val signDate: String? = null
+    val signDate: String? = null,
+    /** Mẫu "Chỉ hình ảnh": chỉ vẽ ảnh, giữa khung, không kèm chữ. */
+    val imageOnly: Boolean = false
 ) {
     companion object {
         fun fromMap(map: Map<String, Any>?): SignatureConfig {
@@ -26,7 +28,8 @@ data class SignatureConfig(
                 signatureImage = map?.get("signatureImage") as? ByteArray,
                 contact = map?.get("contact") as? String,
                 signerName = map?.get("signerName") as? String,
-                signDate = map?.get("signDate") as? String
+                signDate = map?.get("signDate") as? String,
+                imageOnly = map?.get("imageOnly") as? Boolean ?: false
             )
         }
     }
