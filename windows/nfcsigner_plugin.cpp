@@ -15,12 +15,14 @@
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter/standard_method_codec.h>
+#include <ctime>
 #include <iostream>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <typeinfo>
+#include <vector>
 #include <winscard.h>
 
 #ifdef HAVE_PODOFO
@@ -955,198 +957,116 @@ void NfcsignerPlugin::HandleSignPdf(
             painter.GraphicsState.SetStrokingColor(black);
             painter.GraphicsState.SetLineWidth(1.0);
 
+            // Cùng kiểu với ký HSM (hsmsigner) và các nền tảng khác: ảnh chữ
+            // ký bên trái (giữ tỉ lệ), bên phải tên (đậm 9 pt), "Ngày:",
+            // "Email:", "Location:" (7 pt), chữ đen, mỗi dòng cách 12 pt; ảnh
+            // và khối chữ cùng căn giữa theo chiều dọc; không vẽ viền khung.
+            // Mẫu "Chỉ hình ảnh" (cờ imageOnly, hoặc tên rỗng kèm ảnh): chỉ
+            // ảnh, giữa khung.
+            const double padding = 5.0;
+            const double lineStep = 12.0;
             const bool hasImage = !signatureImageBytes.empty();
-            // Mẫu "Chỉ hình ảnh": cờ imageOnly, hoặc tên người ký rỗng.
-            const bool hasText = !signerName.empty() && !(imageOnly && hasImage);
+            const bool hasText = !(hasImage && (imageOnly || signerName.empty()));
 
             double img_w = 0.0;
-            double img_h = 0.0;
-            double img_x = 4.0;
-            double img_y = 0.0;
-            std::shared_ptr<PoDoFo::PdfImage> image = nullptr;
-
+            double img_x = padding;
             if (hasImage) {
               try {
-                image = document.CreateImage();
+                auto image = document.CreateImage();
                 image->LoadFromBuffer(PoDoFo::bufferview(
                     reinterpret_cast<const char *>(signatureImageBytes.data()),
                     signatureImageBytes.size()));
                 if (image->GetWidth() > 0 && image->GetHeight() > 0) {
-                  // Ô ảnh: kích thước truyền vào, giới hạn trong khung
-                  // (có chữ: tối đa 35% chiều rộng, chừa chỗ cho chữ).
+                  // Ô ảnh: kích thước truyền vào, giới hạn trong khung.
                   double box_w =
-                      signatureImageWidth > 0 ? signatureImageWidth : 60.0;
+                      signatureImageWidth > 0 ? signatureImageWidth : 50.0;
                   double box_h =
                       signatureImageHeight > 0 ? signatureImageHeight : 50.0;
-                  const double max_w =
-                      hasText ? (std::min)(width * 0.35,
-                                           (std::max)(10.0, width - 90.0))
-                              : width - 8.0;
-                  box_w = (std::max)(1.0, (std::min)(box_w, max_w));
-                  box_h = (std::max)(1.0, (std::min)(box_h, height - 6.0));
+                  box_w = (std::max)(
+                      1.0, (std::min)(box_w, hasText ? width
+                                                     : width - 2 * padding));
+                  box_h = (std::max)(1.0,
+                                     (std::min)(box_h, height - 2 * padding));
 
                   // Giữ tỉ lệ ảnh (không kéo giãn), vừa trong ô ảnh.
                   const double iw = static_cast<double>(image->GetWidth());
                   const double ih = static_cast<double>(image->GetHeight());
                   const double fit = (std::min)(box_w / iw, box_h / ih);
                   img_w = iw * fit;
-                  img_h = ih * fit;
-
-                  // Có chữ: sát lề trái; chỉ ảnh: giữa khung. Luôn căn giữa
-                  // theo chiều dọc.
-                  img_x = hasText ? 4.0 : (width - img_w) / 2.0;
-                  img_y = (height - img_h) / 2.0;
-
-                  double scale_x = img_w / image->GetWidth();
-                  double scale_y = img_h / image->GetHeight();
-                  painter.DrawImage(*image, img_x, img_y, scale_x, scale_y);
+                  const double img_h = ih * fit;
+                  img_x = hasText ? padding : (width - img_w) / 2.0;
+                  const double img_y = (height - img_h) / 2.0;
+                  painter.DrawImage(*image, img_x, img_y, fit, fit);
                 }
               } catch (const PoDoFo::PdfError &e) {
                 std::cerr << "Warning: Cannot load signature image: "
                           << e.what() << std::endl;
+                img_w = 0.0;
               }
             }
 
             if (hasText) {
               try {
-                auto &font = document.GetFonts().GetOrCreateFont(
+                auto &fontRegular = document.GetFonts().GetOrCreateFont(
                     "C:\\Windows\\Fonts\\arial.ttf");
+                auto &fontBold = document.GetFonts().GetOrCreateFont(
+                    "C:\\Windows\\Fonts\\arialbd.ttf");
 
-                double text_x =
-                    hasImage && (img_w > 0) ? (img_x + img_w + 6.0) : 4.0;
-                double available_w = width - text_x - 4.0;
-                if (available_w < 20.0)
-                  available_w = 20.0;
+                const double text_x =
+                    img_w > 0 ? img_x + img_w + padding : padding;
+                const double available_w =
+                    (std::max)(1.0, width - text_x - padding);
 
-                std::vector<std::string> rawLines;
-                rawLines.push_back("Người ký: " + signerName);
-                if (!signDate.empty()) {
-                  rawLines.push_back("Ngày ký: " + signDate);
-                }
-                if (!reason.empty() && reason != "Approved" &&
-                    reason != "Ký duyệt!") {
-                  rawLines.push_back("Lý do: " + reason);
-                }
-
-                double baseFontSize = 8.5;
-                if (height < 45.0)
-                  baseFontSize = 7.0;
-                else if (height > 90.0)
-                  baseFontSize = 10.0;
-
-                painter.TextState.SetFont(font, baseFontSize);
-
-                double maxLineLen = 0.0;
-                for (const auto &l : rawLines) {
-                  double len = font.GetStringLength(l, painter.TextState);
-                  if (len > maxLineLen)
-                    maxLineLen = len;
+                // Ngày ký: dd/MM/yyyy HH:mm:ss (giờ máy nếu Dart không gửi).
+                std::string dateText = signDate;
+                if (dateText.empty()) {
+                  std::time_t now = std::time(nullptr);
+                  std::tm tmNow{};
+                  localtime_s(&tmNow, &now);
+                  char buf[32];
+                  std::strftime(buf, sizeof(buf), "%d/%m/%Y %H:%M:%S", &tmNow);
+                  dateText = buf;
                 }
 
-                double fontSize = baseFontSize;
-                if (maxLineLen > available_w && maxLineLen > 0.0) {
-                  double scaleRatio = available_w / maxLineLen;
-                  if (scaleRatio >= 0.75) {
-                    fontSize = (std::max)(6.5, baseFontSize * scaleRatio);
-                    painter.TextState.SetFont(font, fontSize);
-                  } else {
-                    fontSize = 7.0;
-                    painter.TextState.SetFont(font, fontSize);
-                  }
-                }
-
-                auto truncateToFit = [&](const std::string &str,
-                                         double max_w) -> std::string {
-                  if (font.GetStringLength(str, painter.TextState) <= max_w)
-                    return str;
-                  std::string ellipsis = "...";
-                  double ellipsisLen =
-                      font.GetStringLength(ellipsis, painter.TextState);
-                  if (ellipsisLen >= max_w)
-                    return "";
-
-                  std::string s = str;
-                  while (!s.empty()) {
-                    while (!s.empty() && (static_cast<unsigned char>(s.back()) &
-                                          0xC0) == 0x80) {
-                      s.pop_back();
-                    }
-                    if (!s.empty()) {
-                      s.pop_back();
-                    }
-                    if (font.GetStringLength(s + ellipsis, painter.TextState) <=
-                        max_w) {
-                      return s + ellipsis;
-                    }
-                  }
-                  return "";
+                struct Line {
+                  std::string text;
+                  PoDoFo::PdfFont *font;
+                  double size;
                 };
+                std::vector<Line> lines;
+                if (!signerName.empty())
+                  lines.push_back({signerName, &fontBold, 9.0});
+                lines.push_back({"Ngày: " + dateText, &fontRegular, 7.0});
+                if (!contact.empty())
+                  lines.push_back({"Email: " + contact, &fontRegular, 7.0});
+                lines.push_back(
+                    {"Location: " + (location.empty() ? std::string("N/A")
+                                                      : location),
+                     &fontRegular, 7.0});
 
-                auto wrapLine = [&](const std::string &text,
-                                    double max_w) -> std::vector<std::string> {
-                  std::vector<std::string> res;
-                  if (text.empty())
-                    return res;
-                  if (font.GetStringLength(text, painter.TextState) <= max_w) {
-                    res.push_back(text);
-                    return res;
-                  }
-                  std::istringstream iss(text);
-                  std::string word;
-                  std::string currentLine;
-                  while (iss >> word) {
-                    std::string candidate =
-                        currentLine.empty() ? word : (currentLine + " " + word);
-                    if (font.GetStringLength(candidate, painter.TextState) <=
-                        max_w) {
-                      currentLine = candidate;
-                    } else {
-                      if (!currentLine.empty()) {
-                        res.push_back(currentLine);
-                        currentLine = word;
-                      } else {
-                        res.push_back(word);
-                        currentLine.clear();
-                      }
-                    }
-                  }
-                  if (!currentLine.empty()) {
-                    res.push_back(currentLine);
-                  }
-                  return res;
-                };
-
-                std::vector<std::string> lines;
-                for (const auto &rawL : rawLines) {
-                  auto wrapped = wrapLine(rawL, available_w);
-                  lines.insert(lines.end(), wrapped.begin(), wrapped.end());
-                }
-
+                // Dòng quá dài: cắt bớt (theo ký tự UTF-8) và thêm "…".
                 for (auto &l : lines) {
-                  if (font.GetStringLength(l, painter.TextState) >
-                      available_w) {
-                    l = truncateToFit(l, available_w);
+                  painter.TextState.SetFont(*l.font, l.size);
+                  if (l.font->GetStringLength(l.text, painter.TextState) <=
+                      available_w)
+                    continue;
+                  const std::string ellipsis = "\xE2\x80\xA6"; // …
+                  std::string t = l.text;
+                  while (!t.empty() &&
+                         l.font->GetStringLength(t + ellipsis,
+                                                 painter.TextState) >
+                             available_w) {
+                    t.pop_back();
+                    while (!t.empty() &&
+                           (static_cast<unsigned char>(t.back()) & 0xC0) ==
+                               0x80)
+                      t.pop_back();
+                    // ký tự đầu của chuỗi nhiều byte còn sót lại
+                    if (!t.empty() &&
+                        (static_cast<unsigned char>(t.back()) & 0xC0) == 0xC0)
+                      t.pop_back();
                   }
-                }
-
-                double lineHeight = fontSize * 1.30;
-                double totalTextHeight = lines.size() * lineHeight;
-                if (totalTextHeight > height - 4.0 && !lines.empty()) {
-                  double maxLineHeight = (height - 4.0) / lines.size();
-                  if (maxLineHeight < lineHeight) {
-                    fontSize = (std::max)(5.5, maxLineHeight / 1.25);
-                    painter.TextState.SetFont(font, fontSize);
-                    lineHeight = fontSize * 1.25;
-                    totalTextHeight = lines.size() * lineHeight;
-                  }
-                }
-
-                int maxAllowedLines =
-                    (std::max)(1, static_cast<int>((height - 4.0) /
-                                                   (fontSize * 1.2)));
-                if (static_cast<int>(lines.size()) > maxAllowedLines) {
-                  lines.resize(maxAllowedLines);
-                  totalTextHeight = lines.size() * lineHeight;
+                  l.text = t.empty() ? std::string() : t + ellipsis;
                 }
 
                 // Căn giữa khối chữ theo chiều dọc: từ đỉnh dòng đầu (ascent)
@@ -1154,20 +1074,22 @@ void NfcsignerPlugin::HandleSignPdf(
                 // cỡ chữ), cùng trục giữa với ảnh chữ ký.
                 const double kAscent = 0.905, kDescent = 0.212;
                 const double blockHeight =
-                    lines.empty()
-                        ? 0.0
-                        : fontSize * (kAscent + kDescent) +
-                              (lines.size() - 1) * lineHeight;
-                double start_y =
-                    (height + blockHeight) / 2.0 - fontSize * kAscent;
+                    lines.front().size * kAscent +
+                    static_cast<double>(lines.size() - 1) * lineStep +
+                    lines.back().size * kDescent;
+                double baseline = (height + blockHeight) / 2.0 -
+                                  lines.front().size * kAscent;
                 // Khối chữ cao hơn khung: giữ dòng đầu trong khung.
-                if (start_y > height - 2.0 - fontSize * kAscent)
-                  start_y = height - 2.0 - fontSize * kAscent;
+                const double maxBaseline =
+                    height - padding / 2 - lines.front().size * kAscent;
+                if (baseline > maxBaseline)
+                  baseline = maxBaseline;
 
-                double current_y = start_y;
-                for (const auto &line : lines) {
-                  painter.DrawText(line, text_x, current_y);
-                  current_y -= lineHeight;
+                painter.GraphicsState.SetNonStrokingColor(black);
+                for (const auto &l : lines) {
+                  painter.TextState.SetFont(*l.font, l.size);
+                  painter.DrawText(l.text, text_x, baseline);
+                  baseline -= lineStep;
                 }
               } catch (const std::exception &e) {
                 std::cout << "[DEBUG] Failed to draw text: " << e.what()

@@ -646,25 +646,18 @@ class Nfcsigner {
 
   static Future<PdfSignatureField> _signatureField(
       PdfSignatureConfig config, String reason, String location, DateTime signDate) async {
-    String two(int v) => v.toString().padLeft(2, '0');
-    final dateText = '${two(signDate.day)}/${two(signDate.month)}/${signDate.year} '
-        '${two(signDate.hour)}:${two(signDate.minute)}:${two(signDate.second)}';
-
-    final imageOnly = config.isImageOnly;
+    // Cùng kiểu hiển thị với ký HSM: tên, "Ngày:", "Email:", "Location:".
     final appearance = await SignatureAppearanceRenderer.render(
       width: config.width,
       height: config.height,
       signatureImage: config.signatureImage,
       imageWidth: config.signatureImageWidth,
       imageHeight: config.signatureImageHeight,
-      imageOnly: imageOnly,
-      lines: imageOnly ? const [] : [
-        if (config.signerName?.isNotEmpty == true) 'Ký bởi: ${config.signerName}',
-        'Ngày ký: $dateText',
-        if (reason.isNotEmpty) 'Lý do: $reason',
-        if (location.isNotEmpty) 'Nơi ký: $location',
-        if (config.contact?.isNotEmpty == true) 'Liên hệ: ${config.contact}',
-      ],
+      imageOnly: config.isImageOnly,
+      signerName: config.signerName,
+      signDate: signDate,
+      contact: config.contact,
+      location: location,
     );
     return PdfSignatureField(
       pageNumber: config.pageNumber,

@@ -16,11 +16,11 @@ Future<Uint8List> _paddedSignature(int w, int h, Rect ink) async {
   return png!.buffer.asUint8List();
 }
 
-/// Khung bao (theo điểm ảnh) của các điểm thoả [test], bỏ 3px viền khung.
+/// Khung bao (theo điểm ảnh) của các điểm thoả [test].
 Rect _bounds(PdfAppearanceImage a, bool Function(int r, int g, int b) test) {
   var minX = a.width, minY = a.height, maxX = -1, maxY = -1;
-  for (var y = 3; y < a.height - 3; y++) {
-    for (var x = 3; x < a.width - 3; x++) {
+  for (var y = 0; y < a.height; y++) {
+    for (var x = 0; x < a.width; x++) {
       final i = y * a.width + x;
       if (a.alpha[i] < 128) continue;
       if (!test(a.rgb[i * 3], a.rgb[i * 3 + 1], a.rgb[i * 3 + 2])) continue;
@@ -32,6 +32,8 @@ Rect _bounds(PdfAppearanceImage a, bool Function(int r, int g, int b) test) {
   }
   return Rect.fromLTRB(minX.toDouble(), minY.toDouble(), maxX + 1.0, maxY + 1.0);
 }
+
+bool _dark(int r, int g, int b) => r < 100 && g < 100 && b < 100;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -47,16 +49,17 @@ void main() {
       signatureImage: sig,
       imageWidth: 72,
       imageHeight: 72,
-      lines: ['Ký bởi: Nguyễn Văn A', 'Ngày ký: 09/12/2026 10:00:00'],
+      signerName: 'Nguyễn Văn A',
+      signDate: DateTime(2026, 12, 9, 10),
     );
 
     final image = _bounds(a, (r, g, b) => r > 200 && g < 80 && b < 80);
-    final text = _bounds(a, (r, g, b) => b > 100 && r < 80);
+    final text = _bounds(a, _dark);
 
     expect(image.isEmpty, isFalse);
     expect(text.isEmpty, isFalse);
-    // Nét ký bắt đầu ở lề trái (4 pt), không trôi sang phải theo viền trong suốt.
-    expect(image.left / scale, closeTo(4, 1));
+    // Nét ký bắt đầu ở lề trái (5 pt), không trôi sang phải theo viền trong suốt.
+    expect(image.left / scale, closeTo(5, 1));
     // Nét ký lấp đầy ô ảnh theo chiều ngang (tỉ lệ nét 140:60 -> 72 x ~31).
     expect(image.width / scale, closeTo(72, 1.5));
     // Chữ nằm ngay sau ảnh, không chồng lên ảnh.
@@ -81,10 +84,10 @@ void main() {
       signatureImage: png!.buffer.asUint8List(),
       imageWidth: 72,
       imageHeight: 72,
-      lines: const ['Ký bởi: A'],
+      signerName: 'A',
     );
     final image = _bounds(a, (r, g, b) => r > 200 && g < 80 && b < 80);
-    expect(image.left / 3, closeTo(4, 1));
+    expect(image.left / 3, closeTo(5, 1));
     expect(image.center.dy / 3, closeTo(50, 1));
   });
 
@@ -96,14 +99,16 @@ void main() {
       height: 100,
       scale: scale,
       signatureImage: sig,
-      imageWidth: 192,
-      imageHeight: 94,
+      imageWidth: 190,
+      imageHeight: 90,
       imageOnly: true,
-      lines: const ['Ngày ký: 09/12/2026 10:00:00'],
+      signerName: '',
+      signDate: DateTime(2026, 12, 9, 10),
+      location: 'Hà Nội',
     );
     final image = _bounds(a, (r, g, b) => r > 200 && g < 80 && b < 80);
-    // Nét 140:60 vừa ô 192 x 94 theo chiều ngang (trừ 1px chừa quanh nét), giữa khung.
-    expect(image.width / scale, closeTo(192, 4));
+    // Nét 140:60 vừa ô 190 x 90 theo chiều ngang (trừ 1px chừa quanh nét), giữa khung.
+    expect(image.width / scale, closeTo(190, 4));
     expect(image.center.dx / scale, closeTo(100, 1));
     expect(image.center.dy / scale, closeTo(50, 1));
     // Không có điểm nào ngoài nét ký (không chữ, không viền khung).
@@ -127,16 +132,31 @@ void main() {
   });
 
   test('mẫu "Chỉ thông tin": khối chữ căn giữa theo chiều dọc', () async {
-    for (final lines in [
-      ['Ký bởi: A'],
-      ['Ký bởi: Nguyễn Văn A', 'Ngày ký: 09/12/2026 10:00:00', 'Nơi ký: Hà Nội'],
+    for (final (name, date, contact) in [
+      (null, null, null), // chỉ dòng Location
+      ('Nguyễn Văn A', DateTime(2026, 12, 9, 10), 'a@bmc.vn'),
     ]) {
       final a = await SignatureAppearanceRenderer.render(
-          width: 200, height: 100, scale: 3, lines: lines);
-      final text = _bounds(a, (r, g, b) => b > 100 && r < 80);
+          width: 200, height: 100, scale: 3,
+          signerName: name, signDate: date, contact: contact, location: 'Hà Nội');
+      final text = _bounds(a, _dark);
       expect(text.isEmpty, isFalse);
-      expect(text.center.dy / 3, closeTo(50, 3), reason: '${lines.length} dòng');
-      expect(text.left / 3, closeTo(4, 2));
+      expect(text.center.dy / 3, closeTo(50, 3), reason: '$name');
+      expect(text.left / 3, closeTo(5, 2));
+    }
+  });
+
+  test('không vẽ viền khung', () async {
+    final a = await SignatureAppearanceRenderer.render(
+        width: 200, height: 100, scale: 3, signerName: 'A', location: 'Hà Nội');
+    // Hàng / cột sát mép khung đều trong suốt.
+    for (var x = 0; x < a.width; x++) {
+      expect(a.alpha[x], 0);
+      expect(a.alpha[(a.height - 1) * a.width + x], 0);
+    }
+    for (var y = 0; y < a.height; y++) {
+      expect(a.alpha[y * a.width], 0);
+      expect(a.alpha[y * a.width + a.width - 1], 0);
     }
   });
 

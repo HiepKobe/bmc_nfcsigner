@@ -209,11 +209,22 @@ class PdfSigningHelper(private val context: Context) {
     ) {
         data class Line(val text: String, val font: com.itextpdf.kernel.font.PdfFont, val size: Float)
 
+        // Cùng kiểu với ký HSM: tên (đậm 9), "Ngày:", "Email:", "Location:" (7).
+        val maxWidth = rect.width - startX - 5f
+        fun fit(text: String, font: com.itextpdf.kernel.font.PdfFont, size: Float): String {
+            if (font.getWidth(text, size) <= maxWidth) return text
+            var end = text.length
+            while (end > 0 && font.getWidth(text.substring(0, end) + "…", size) > maxWidth) end--
+            return if (end == 0) "" else text.substring(0, end) + "…"
+        }
+        fun line(text: String, font: com.itextpdf.kernel.font.PdfFont, size: Float) =
+            Line(fit(text, font, size), font, size)
+
         val lines = buildList {
-            config.signerName?.takeIf { it.isNotEmpty() }?.let { add(Line(it, fontBold, 9f)) }
-            config.signDate?.let { add(Line("Ngày: ${formatDate(it)}", fontRegular, 7f)) }
-            config.contact?.let { add(Line("Email: $it", fontRegular, 7f)) }
-            add(Line("Location: $location", fontRegular, 7f))
+            config.signerName?.takeIf { it.isNotEmpty() }?.let { add(line(it, fontBold, 9f)) }
+            config.signDate?.let { add(line("Ngày: ${formatDate(it)}", fontRegular, 7f)) }
+            config.contact?.takeIf { it.isNotEmpty() }?.let { add(line("Email: $it", fontRegular, 7f)) }
+            add(line("Location: ${location.ifEmpty { "N/A" }}", fontRegular, 7f))
         }
 
         // Khoảng cách giữa hai đường chân chữ liên tiếp.

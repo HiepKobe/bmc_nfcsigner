@@ -5,26 +5,46 @@ import 'package:flutter/painting.dart';
 
 import 'pdf_incremental_signer.dart';
 
-/// Vẽ hình hiển thị của chữ ký (ảnh chữ ký bên trái, thông tin bên phải)
-/// thành ảnh raster để nhúng vào PDF.
+/// Vẽ hình hiển thị của chữ ký thành ảnh raster để nhúng vào PDF — cùng kiểu
+/// với ký HSM (hsmsigner) và ký thẻ trên Android / Windows:
+///
+/// - ảnh chữ ký bên trái (sát lề 5 pt), giữ tỉ lệ, chỉ phần có nét;
+/// - bên phải: tên người ký (đậm 9 pt), "Ngày:", "Email:", "Location:" (7 pt),
+///   chữ đen, mỗi dòng cách nhau 12 pt, quá dài thì cắt bằng "…";
+/// - ảnh và khối chữ cùng căn giữa theo chiều dọc; không vẽ viền khung;
+/// - mẫu "Chỉ hình ảnh" ([imageOnly]): chỉ ảnh, giữa khung.
 ///
 /// Vẽ bằng engine của Flutter nên dùng được font hệ thống — tiếng Việt có dấu
 /// hiển thị đúng mà không phải nhúng font vào PDF.
 class SignatureAppearanceRenderer {
   const SignatureAppearanceRenderer._();
 
+  /// Lề quanh ảnh và chữ (pt).
+  static const padding = 5.0;
+
+  /// Khoảng cách giữa hai dòng chữ (pt).
+  static const lineStep = 12.0;
+
+  /// Ngày ký dạng hiển thị: `dd/MM/yyyy HH:mm:ss`.
+  static String formatDate(DateTime d) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(d.day)}/${two(d.month)}/${d.year} '
+        '${two(d.hour)}:${two(d.minute)}:${two(d.second)}';
+  }
+
   static Future<PdfAppearanceImage> render({
     required double width,
     required double height,
-    required List<String> lines,
+    String? signerName,
+    DateTime? signDate,
+    String? contact,
+    String? location,
     Uint8List? signatureImage,
     double imageWidth = 50,
     double imageHeight = 50,
-    double scale = 3,
+    double scale = 4,
     bool imageOnly = false,
   }) async {
-    final hasImage = signatureImage != null && signatureImage.isNotEmpty;
-    imageOnly = imageOnly && hasImage;
     if (width <= 0 || height <= 0) {
       throw ArgumentError('Kích thước khung chữ ký phải dương');
     }
@@ -32,83 +52,58 @@ class SignatureAppearanceRenderer {
     final ph = (height * scale).round();
 
     final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder)..scale(scale);
-    const color = Color(0xFF1A3D8F);
+    final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, pw.toDouble(), ph.toDouble()))
+      ..scale(scale);
 
-    if (!imageOnly) {
-      canvas.drawRect(
-        Rect.fromLTWH(0.5, 0.5, width - 1, height - 1),
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 0.8
-          ..color = color,
-      );
-    }
-
-    const pad = 4.0;
-    var textLeft = pad;
-    if (hasImage) {
-      final codec = await ui.instantiateImageCodec(signatureImage);
-      final frame = await codec.getNextFrame();
-      final img = frame.image;
-      // Bỏ phần nền trong suốt / trắng quanh nét ký: nếu không, nét ký nằm
-      // lệch trong ô ảnh và trông không thẳng hàng với chữ bên cạnh.
-      final src = await _inkBounds(img);
-      // Giữ tỉ lệ ảnh, vừa trong ô imageWidth x imageHeight và trong khung
-      // (mẫu "Chỉ hình ảnh": được dùng cả khung, ngoài ra chỉ nửa trái).
-      final boxW = imageWidth.clamp(1.0, imageOnly ? width - 2 * pad : width / 2);
-      final boxH = imageHeight.clamp(1.0, height - 2 * pad);
-      final ratio = (boxW / src.width) < (boxH / src.height)
-          ? boxW / src.width
-          : boxH / src.height;
-      final dw = src.width * ratio;
-      final dh = src.height * ratio;
-      // Sát lề trái, căn giữa theo chiều dọc — cùng trục giữa với khối chữ;
-      // mẫu "Chỉ hình ảnh": giữa khung.
-      canvas.drawImageRect(
-        img,
-        src,
-        Rect.fromLTWH(imageOnly ? (width - dw) / 2 : pad, (height - dh) / 2, dw, dh),
-        Paint()..filterQuality = FilterQuality.high,
-      );
-      img.dispose();
-      // Chữ bắt đầu ngay sau phần ảnh thật sự vẽ ra, không phải sau ô ảnh.
-      textLeft = pad + dw + 6;
-    }
-
-    final textWidth = width - textLeft - pad;
-    if (!imageOnly && lines.isNotEmpty && textWidth > 10) {
-      // Thu nhỏ chữ cho tới khi vừa khung.
-      for (var fontSize = 9.0; fontSize >= 4; fontSize -= 0.5) {
-        final painter = TextPainter(
-          text: TextSpan(
-            children: [
-              for (var i = 0; i < lines.length; i++)
-                TextSpan(
-                  text: i == lines.length - 1 ? lines[i] : '${lines[i]}\n',
-                  style: TextStyle(
-                    fontSize: fontSize,
-                    height: 1.25,
-                    // Chia đều khoảng cách dòng trên/dưới để khối chữ căn
-                    // giữa đúng theo chiều dọc với mọi font (SF trên iOS,
-                    // Roboto trên Android có ascent/descent khác nhau).
-                    leadingDistribution: TextLeadingDistribution.even,
-                    color: color,
-                    fontWeight: i == 0 ? FontWeight.bold : FontWeight.normal,
-                  ),
-                ),
-            ],
-          ),
-          textDirection: TextDirection.ltr,
-        )..layout(maxWidth: textWidth);
-        if (painter.height <= height - 2 * pad || fontSize <= 4) {
-          painter.paint(
-              canvas, Offset(textLeft, (height - painter.height) / 2));
-          painter.dispose();
-          break;
-        }
-        painter.dispose();
+    var textLeft = padding;
+    var drewImageOnly = false;
+    if (signatureImage != null && signatureImage.isNotEmpty) {
+      try {
+        final codec = await ui.instantiateImageCodec(signatureImage);
+        final img = (await codec.getNextFrame()).image;
+        codec.dispose();
+        // Bỏ phần nền trong suốt / trắng quanh nét ký: nếu không, nét ký nằm
+        // lệch trong ô ảnh và trông không thẳng hàng với chữ bên cạnh.
+        final src = await _inkBounds(img);
+        double fitIn(double v, double max) => v.clamp(1.0, max < 1 ? 1.0 : max);
+        final boxW = fitIn(imageWidth, imageOnly ? width - 2 * padding : width);
+        final boxH = fitIn(imageHeight, height - 2 * padding);
+        final ratio = (boxW / src.width) < (boxH / src.height)
+            ? boxW / src.width
+            : boxH / src.height;
+        final dw = src.width * ratio;
+        final dh = src.height * ratio;
+        // Có chữ: sát lề trái; chỉ ảnh: giữa khung. Luôn căn giữa theo chiều
+        // dọc — cùng trục giữa với khối chữ.
+        final left = imageOnly ? (width - dw) / 2 : padding;
+        canvas.drawImageRect(
+          img,
+          src,
+          Rect.fromLTWH(left, (height - dh) / 2, dw, dh),
+          Paint()..filterQuality = FilterQuality.high,
+        );
+        img.dispose();
+        drewImageOnly = imageOnly;
+        // Chữ bắt đầu ngay sau phần ảnh thật sự vẽ ra, không phải sau ô ảnh.
+        textLeft = padding + dw + padding;
+      } catch (_) {
+        // Ảnh không đọc được: chỉ vẽ chữ.
       }
+    }
+
+    if (!drewImageOnly) {
+      _drawText(
+        canvas,
+        width: width,
+        height: height,
+        left: textLeft,
+        lines: [
+          if (signerName != null && signerName.isNotEmpty) (signerName, 9.0, true),
+          if (signDate != null) ('Ngày: ${formatDate(signDate)}', 7.0, false),
+          if (contact != null && contact.isNotEmpty) ('Email: $contact', 7.0, false),
+          ('Location: ${location == null || location.isEmpty ? 'N/A' : location}', 7.0, false),
+        ],
+      );
     }
 
     final picture = recorder.endRecording();
@@ -133,6 +128,42 @@ class SignatureAppearanceRenderer {
       }
     }
     return PdfAppearanceImage(width: pw, height: ph, rgb: rgb, alpha: alpha);
+  }
+
+  /// Các dòng (nội dung, cỡ chữ, đậm) từ [left], khối chữ căn giữa theo chiều
+  /// dọc: từ đỉnh dòng đầu tới đáy dòng cuối, mỗi dòng cách nhau [lineStep].
+  static void _drawText(
+    Canvas canvas, {
+    required double width,
+    required double height,
+    required double left,
+    required List<(String, double, bool)> lines,
+  }) {
+    final maxWidth = (width - left - padding).clamp(1.0, double.infinity);
+    final painters = [
+      for (final (text, size, bold) in lines)
+        TextPainter(
+          text: TextSpan(
+            text: text,
+            style: TextStyle(
+              fontSize: size,
+              color: const Color(0xFF000000),
+              fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+          ellipsis: '…',
+        )..layout(maxWidth: maxWidth),
+    ];
+    final blockHeight = (painters.length - 1) * lineStep + painters.last.height;
+    var y = (height - blockHeight) / 2;
+    if (y < padding / 2) y = padding / 2;
+    for (final tp in painters) {
+      tp.paint(canvas, Offset(left, y));
+      y += lineStep;
+      tp.dispose();
+    }
   }
 
   /// Ảnh chữ ký chỉ còn phần có nét (PNG), để lớp native (Android, Windows)
