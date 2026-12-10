@@ -7,6 +7,7 @@
 
 #include "nfcsigner_plugin.h"
 #include "pkcs11/pkcs11_signer.h"
+#include "pdf/ttf_ink_extent.h"
 
 #include <windows.h>
 #include <tchar.h>
@@ -1012,10 +1013,13 @@ void NfcsignerPlugin::HandleSignPdf(
             const bool hasText = !(wantImageOnly && img_w > 0);
             if (hasText) {
               try {
-                auto &fontRegular = document.GetFonts().GetOrCreateFont(
-                    "C:\\Windows\\Fonts\\arial.ttf");
-                auto &fontBold = document.GetFonts().GetOrCreateFont(
-                    "C:\\Windows\\Fonts\\arialbd.ttf");
+                const std::string regularPath = "C:\\Windows\\Fonts\\arial.ttf";
+                const std::string boldPath = "C:\\Windows\\Fonts\\arialbd.ttf";
+                auto &fontRegular =
+                    document.GetFonts().GetOrCreateFont(regularPath);
+                auto &fontBold = document.GetFonts().GetOrCreateFont(boldPath);
+                const TtfInkExtent inkRegular(regularPath);
+                const TtfInkExtent inkBold(boldPath);
 
                 const double text_x =
                     img_w > 0 ? img_x + img_w + padding : padding;
@@ -1037,17 +1041,20 @@ void NfcsignerPlugin::HandleSignPdf(
                   std::string text;
                   PoDoFo::PdfFont *font;
                   double size;
+                  const TtfInkExtent *ink;
                 };
                 std::vector<Line> lines;
                 if (!signerName.empty())
-                  lines.push_back({signerName, &fontBold, 9.0});
-                lines.push_back({"Ngày: " + dateText, &fontRegular, 7.0});
+                  lines.push_back({signerName, &fontBold, 9.0, &inkBold});
+                lines.push_back(
+                    {"Ngày: " + dateText, &fontRegular, 7.0, &inkRegular});
                 if (!contact.empty())
-                  lines.push_back({"Email: " + contact, &fontRegular, 7.0});
+                  lines.push_back(
+                      {"Email: " + contact, &fontRegular, 7.0, &inkRegular});
                 lines.push_back(
                     {"Location: " + (location.empty() ? std::string("N/A")
                                                       : location),
-                     &fontRegular, 7.0});
+                     &fontRegular, 7.0, &inkRegular});
 
                 // Dòng quá dài: cắt bớt (theo ký tự UTF-8) và thêm "…".
                 for (auto &l : lines) {
@@ -1074,19 +1081,30 @@ void NfcsignerPlugin::HandleSignPdf(
                   l.text = t.empty() ? std::string() : t + ellipsis;
                 }
 
-                // Căn giữa khối chữ theo chiều dọc: từ đỉnh dòng đầu (ascent)
-                // tới đáy dòng cuối (descent) — số đo của Arial (hhea, đơn vị
-                // cỡ chữ), cùng trục giữa với ảnh chữ ký.
+                // Căn giữa khối chữ theo chiều dọc theo phần chữ thật sự vẽ
+                // ra (khung bao glyph: dấu chồng như "Ấ", chân chữ như "g"),
+                // như Android và Dart — ascent/descent chung của font chừa
+                // chỗ cho dấu và chân chữ nên khối chữ trông lệch lên.
+                // Không đọc được glyph: dùng số đo chung của Arial (hhea).
+                // top/bottom: đỉnh và đáy vùng chữ, tính từ chân chữ dòng đầu.
                 const double kAscent = 0.905, kDescent = 0.212;
-                const double blockHeight =
-                    lines.front().size * kAscent +
-                    static_cast<double>(lines.size() - 1) * lineStep +
-                    lines.back().size * kDescent;
-                double baseline = (height + blockHeight) / 2.0 -
-                                  lines.front().size * kAscent;
+                double top = -1e9, bottom = 1e9;
+                for (size_t i = 0; i < lines.size(); i++) {
+                  const auto &l = lines[i];
+                  double lineTop = l.size * kAscent,
+                         lineBottom = -l.size * kDescent;
+                  if (l.text.empty() ||
+                      !l.ink->Extent(l.text, l.size, lineTop, lineBottom)) {
+                    lineTop = l.size * kAscent;
+                    lineBottom = -l.size * kDescent;
+                  }
+                  const double shift = static_cast<double>(i) * lineStep;
+                  top = (std::max)(top, lineTop - shift);
+                  bottom = (std::min)(bottom, lineBottom - shift);
+                }
+                double baseline = height / 2.0 - (top + bottom) / 2.0;
                 // Khối chữ cao hơn khung: giữ dòng đầu trong khung.
-                const double maxBaseline =
-                    height - padding / 2 - lines.front().size * kAscent;
+                const double maxBaseline = height - padding / 2 - top;
                 if (baseline > maxBaseline)
                   baseline = maxBaseline;
 

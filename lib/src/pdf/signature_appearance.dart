@@ -1,6 +1,6 @@
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
 import 'pdf_incremental_signer.dart';
@@ -24,6 +24,10 @@ class SignatureAppearanceRenderer {
 
   /// Khoảng cách giữa hai dòng chữ (pt).
   static const lineStep = 12.0;
+
+  /// Chỉ dùng cho test: font vẽ chữ (mặc định: font hệ thống).
+  @visibleForTesting
+  static String? debugFontFamily;
 
   /// Ngày ký dạng hiển thị: `dd/MM/yyyy HH:mm:ss`.
   static String formatDate(DateTime d) {
@@ -92,8 +96,9 @@ class SignatureAppearanceRenderer {
     }
 
     if (!drewImageOnly) {
-      _drawText(
+      await _drawText(
         canvas,
+        scale: scale,
         width: width,
         height: height,
         left: textLeft,
@@ -130,15 +135,18 @@ class SignatureAppearanceRenderer {
     return PdfAppearanceImage(width: pw, height: ph, rgb: rgb, alpha: alpha);
   }
 
-  /// Các dòng (nội dung, cỡ chữ, đậm) từ [left], khối chữ căn giữa theo chiều
-  /// dọc: từ đỉnh dòng đầu tới đáy dòng cuối, mỗi dòng cách nhau [lineStep].
-  static void _drawText(
+  /// Các dòng (nội dung, cỡ chữ, đậm) từ [left], mỗi dòng cách nhau
+  /// [lineStep]. Khối chữ căn giữa theo chiều dọc theo phần thật sự có nét
+  /// (đo trên bản vẽ thử), không theo hộp dòng của font: hộp dòng chừa chỗ
+  /// cho dấu chồng và chân chữ nên khối chữ trông lệch lên.
+  static Future<void> _drawText(
     Canvas canvas, {
+    required double scale,
     required double width,
     required double height,
     required double left,
     required List<(String, double, bool)> lines,
-  }) {
+  }) async {
     final maxWidth = (width - left - padding).clamp(1.0, double.infinity);
     final painters = [
       for (final (text, size, bold) in lines)
@@ -146,6 +154,7 @@ class SignatureAppearanceRenderer {
           text: TextSpan(
             text: text,
             style: TextStyle(
+              fontFamily: debugFontFamily,
               fontSize: size,
               color: const Color(0xFF000000),
               fontWeight: bold ? FontWeight.bold : FontWeight.normal,
@@ -157,12 +166,42 @@ class SignatureAppearanceRenderer {
         )..layout(maxWidth: maxWidth),
     ];
     final blockHeight = (painters.length - 1) * lineStep + painters.last.height;
-    var y = (height - blockHeight) / 2;
-    if (y < padding / 2) y = padding / 2;
+    // Đỉnh và đáy phần có nét, tính từ đỉnh hộp dòng đầu (pt).
+    var inkTop = 0.0, inkBottom = blockHeight;
+    final ink = await _textInk(painters, scale, maxWidth, blockHeight);
+    if (ink != null) (inkTop, inkBottom) = ink;
+    var y = height / 2 - (inkTop + inkBottom) / 2;
+    if (y + inkTop < padding / 2) y = padding / 2 - inkTop;
     for (final tp in painters) {
       tp.paint(canvas, Offset(left, y));
       y += lineStep;
       tp.dispose();
+    }
+  }
+
+  /// Vẽ thử các dòng (đỉnh hộp dòng đầu ở 0) để đo đỉnh và đáy phần có nét
+  /// (pt); `null` nếu không đo được.
+  static Future<(double, double)?> _textInk(
+      List<TextPainter> painters, double scale, double maxWidth, double blockHeight) async {
+    // Lề để dấu chồng / chân chữ vượt ngoài hộp dòng vẫn nằm trong bản vẽ.
+    const margin = 20.0;
+    final rec = ui.PictureRecorder();
+    final c = Canvas(rec)..scale(scale);
+    var y = margin;
+    for (final tp in painters) {
+      tp.paint(c, Offset(0, y));
+      y += lineStep;
+    }
+    final pic = rec.endRecording();
+    final img = await pic.toImage(
+        ((maxWidth + 2) * scale).ceil(), ((blockHeight + 2 * margin) * scale).ceil());
+    pic.dispose();
+    try {
+      final r = await _inkRect(img);
+      if (r == null) return null;
+      return (r.top / scale - margin, r.bottom / scale - margin);
+    } finally {
+      img.dispose();
     }
   }
 
@@ -194,15 +233,29 @@ class SignatureAppearanceRenderer {
     }
   }
 
-  /// Vùng có nét (bỏ viền trong suốt hoặc trắng) của [img]; cả ảnh nếu ảnh
-  /// trống hoặc không đọc được điểm ảnh.
+  /// Vùng có nét (bỏ viền trong suốt hoặc trắng) của [img], nới 1–2 điểm
+  /// ảnh; cả ảnh nếu ảnh trống hoặc không đọc được điểm ảnh.
   static Future<Rect> _inkBounds(ui.Image img) async {
     final full = Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble());
+    final r = await _inkRect(img);
+    if (r == null) return full;
+    return Rect.fromLTRB(
+      (r.left - 1).clamp(0, img.width).toDouble(),
+      (r.top - 1).clamp(0, img.height).toDouble(),
+      (r.right + 1).clamp(0, img.width).toDouble(),
+      (r.bottom + 1).clamp(0, img.height).toDouble(),
+    );
+  }
+
+  /// Khung bao sát các điểm ảnh có nét của [img]; `null` nếu không có nét
+  /// hoặc không đọc được điểm ảnh.
+  static Future<Rect?> _inkRect(ui.Image img) async {
     final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
-    if (data == null) return full;
+    if (data == null) return null;
     final w = img.width, h = img.height;
+    if (h == 0) return null;
     final stride = data.lengthInBytes ~/ h; // phòng khi hàng có đệm
-    if (stride < w * 4) return full;
+    if (stride < w * 4) return null;
     final px = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
     var minX = w, minY = h, maxX = -1, maxY = -1;
     for (var y = 0; y < h; y++) {
@@ -220,12 +273,8 @@ class SignatureAppearanceRenderer {
         if (y > maxY) maxY = y;
       }
     }
-    if (maxX < 0) return full;
+    if (maxX < 0) return null;
     return Rect.fromLTRB(
-      (minX - 1).clamp(0, w).toDouble(),
-      (minY - 1).clamp(0, h).toDouble(),
-      (maxX + 2).clamp(0, w).toDouble(),
-      (maxY + 2).clamp(0, h).toDouble(),
-    );
+        minX.toDouble(), minY.toDouble(), maxX + 1.0, maxY + 1.0);
   }
 }

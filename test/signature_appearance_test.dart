@@ -1,7 +1,8 @@
-import 'dart:typed_data';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nfcsigner/models/pdf_signature_config.dart';
 import 'package:nfcsigner/src/pdf/pdf_incremental_signer.dart';
@@ -143,6 +144,31 @@ void main() {
       expect(text.isEmpty, isFalse);
       expect(text.center.dy / 3, closeTo(50, 3), reason: '$name');
       expect(text.left / 3, closeTo(5, 2));
+    }
+  });
+
+  test('font thật: khối chữ căn giữa theo nét, kể cả dấu chồng tiếng Việt', () async {
+    // Font thật thay cho font thử nghiệm (ô vuông): hộp dòng của font chừa chỗ
+    // cho dấu chồng và chân chữ, nên căn theo hộp dòng sẽ lệch lên.
+    final loader = FontLoader('TestHelvetica')
+      ..addFont(File('android/src/main/assets/fonts/Helvetica.ttf')
+          .readAsBytes()
+          .then((b) => ByteData.sublistView(b)))
+      ..addFont(File('android/src/main/assets/fonts/Helvetica-Bold.ttf')
+          .readAsBytes()
+          .then((b) => ByteData.sublistView(b)));
+    await loader.load();
+    SignatureAppearanceRenderer.debugFontFamily = 'TestHelvetica';
+    addTearDown(() => SignatureAppearanceRenderer.debugFontFamily = null);
+    for (final (name, height) in [('Nguyễn Văn Ấn', 50.0), ('Tran Van B', 80.0)]) {
+      const scale = 8.0;
+      final a = await SignatureAppearanceRenderer.render(
+          width: 200, height: height, scale: scale,
+          signerName: name, signDate: DateTime(2026, 12, 10, 10),
+          contact: 'a@b.vn', location: 'Hanoi');
+      final text = _bounds(a, (r, g, b) => r < 200 && g < 200 && b < 200);
+      final top = text.top / scale, bottom = height - text.bottom / scale;
+      expect(top, closeTo(bottom, 0.5), reason: '$name: trên $top, dưới $bottom');
     }
   });
 

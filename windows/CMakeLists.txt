@@ -25,6 +25,7 @@ list(APPEND PLUGIN_SOURCES
   "nfcsigner_plugin.h"
   "pkcs11/pkcs11_min.h"
   "pkcs11/pkcs11_signer.h"
+  "pdf/ttf_ink_extent.h"
   "pkcs11/pkcs11_signer.cpp"
 )
 

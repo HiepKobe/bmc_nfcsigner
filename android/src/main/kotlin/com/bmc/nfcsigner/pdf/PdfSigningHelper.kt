@@ -232,15 +232,21 @@ class PdfSigningHelper(private val context: Context) {
 
         // Khoảng cách giữa hai đường chân chữ liên tiếp.
         val lineStep = 12f
-        fun ascent(l: Line) = l.font.fontProgram.fontMetrics.ascender * l.size / 1000f
-        fun descent(l: Line) = -l.font.fontProgram.fontMetrics.descender * l.size / 1000f
 
-        // Khối chữ: từ đỉnh dòng đầu (ascent) tới đáy dòng cuối (descent),
-        // đặt sao cho tâm khối trùng tâm khung theo chiều dọc.
-        val blockHeight = ascent(lines.first()) + (lines.size - 1) * lineStep + descent(lines.last())
-        var baseline = (rect.height + blockHeight) / 2f - ascent(lines.first())
+        // Căn giữa theo chiều dọc phần chữ thật sự vẽ ra (khung bao glyph: dấu
+        // chồng như "Ấ", chân chữ như "g"), không theo ascender/descender chung
+        // của font — font chừa chỗ cho dấu và chân chữ nên khối chữ bị lệch lên.
+        // top/bottom: đỉnh và đáy vùng chữ, tính từ đường chân chữ dòng đầu.
+        var top = Float.NEGATIVE_INFINITY
+        var bottom = Float.POSITIVE_INFINITY
+        lines.forEachIndexed { i, l ->
+            val (lineTop, lineBottom) = inkExtent(l.font, l.text, l.size)
+            top = maxOf(top, lineTop - i * lineStep)
+            bottom = minOf(bottom, lineBottom - i * lineStep)
+        }
+        var baseline = rect.height / 2f - (top + bottom) / 2f
         // Khối chữ cao hơn khung: giữ dòng đầu trong khung (như Dart / Windows).
-        val maxBaseline = rect.height - 5f / 2f - ascent(lines.first())
+        val maxBaseline = rect.height - 5f / 2f - top
         if (baseline > maxBaseline) baseline = maxBaseline
 
         for (line in lines) {
@@ -251,6 +257,40 @@ class PdfSigningHelper(private val context: Context) {
                 .endText()
             baseline -= lineStep
         }
+    }
+
+    /**
+     * Đỉnh và đáy (pt, tính từ đường chân chữ) phần [text] thật sự vẽ ra với
+     * [font] cỡ [size], theo khung bao từng glyph. Glyph không có trong font:
+     * dùng ascender/descender của font.
+     */
+    private fun inkExtent(
+        font: com.itextpdf.kernel.font.PdfFont,
+        text: String,
+        size: Float
+    ): Pair<Float, Float> {
+        val metrics = font.fontProgram.fontMetrics
+        var top = Int.MIN_VALUE
+        var bottom = Int.MAX_VALUE
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            i += Character.charCount(cp)
+            if (Character.isWhitespace(cp)) continue
+            val bbox = font.getGlyph(cp)?.bbox
+            if (bbox == null) {
+                top = maxOf(top, metrics.ascender)
+                bottom = minOf(bottom, metrics.descender)
+            } else if (bbox[1] != bbox[3]) {
+                top = maxOf(top, bbox[3])
+                bottom = minOf(bottom, bbox[1])
+            }
+        }
+        if (top < bottom) {
+            top = metrics.ascender
+            bottom = metrics.descender
+        }
+        return top * size / 1000f to bottom * size / 1000f
     }
 
     private fun sha256DigestInfo(data: ByteArray): ByteArray {
