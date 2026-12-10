@@ -965,8 +965,10 @@ void NfcsignerPlugin::HandleSignPdf(
             // ảnh, giữa khung.
             const double padding = 5.0;
             const double lineStep = 12.0;
+            // Cờ imageOnly do Dart tính sẵn (PdfSignatureConfig.isImageOnly);
+            // tên người ký null không có nghĩa là "Chỉ hình ảnh".
             const bool hasImage = !signatureImageBytes.empty();
-            const bool hasText = !(hasImage && (imageOnly || signerName.empty()));
+            const bool wantImageOnly = hasImage && imageOnly;
 
             double img_w = 0.0;
             double img_x = padding;
@@ -983,8 +985,9 @@ void NfcsignerPlugin::HandleSignPdf(
                   double box_h =
                       signatureImageHeight > 0 ? signatureImageHeight : 50.0;
                   box_w = (std::max)(
-                      1.0, (std::min)(box_w, hasText ? width
-                                                     : width - 2 * padding));
+                      1.0, (std::min)(box_w, wantImageOnly
+                                               ? width - 2 * padding
+                                               : width));
                   box_h = (std::max)(1.0,
                                      (std::min)(box_h, height - 2 * padding));
 
@@ -994,7 +997,7 @@ void NfcsignerPlugin::HandleSignPdf(
                   const double fit = (std::min)(box_w / iw, box_h / ih);
                   img_w = iw * fit;
                   const double img_h = ih * fit;
-                  img_x = hasText ? padding : (width - img_w) / 2.0;
+                  img_x = wantImageOnly ? (width - img_w) / 2.0 : padding;
                   const double img_y = (height - img_h) / 2.0;
                   painter.DrawImage(*image, img_x, img_y, fit, fit);
                 }
@@ -1005,6 +1008,8 @@ void NfcsignerPlugin::HandleSignPdf(
               }
             }
 
+            // Ảnh không vẽ được: vẽ chữ thay vì để khung trống (như Dart).
+            const bool hasText = !(wantImageOnly && img_w > 0);
             if (hasText) {
               try {
                 auto &fontRegular = document.GetFonts().GetOrCreateFont(

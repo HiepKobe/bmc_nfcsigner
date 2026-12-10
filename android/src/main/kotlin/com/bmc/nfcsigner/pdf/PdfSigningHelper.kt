@@ -168,9 +168,9 @@ class PdfSigningHelper(private val context: Context) {
                 else
                     PdfSignatureAppearance.RenderingMode.GRAPHIC_AND_DESCRIPTION
 
-                // Giữ tỉ lệ ảnh, vừa trong ô ảnh và trong khung (có chữ: tối đa nửa trái).
+                // Giữ tỉ lệ ảnh, vừa trong ô ảnh và trong khung (như Dart / Windows).
                 val boxW = config.signatureImageWidth
-                    .coerceIn(1f, maxOf(1f, if (imageOnly) rect.width - 2 * padding else rect.width / 2))
+                    .coerceIn(1f, maxOf(1f, if (imageOnly) rect.width - 2 * padding else rect.width))
                 val boxH = config.signatureImageHeight.coerceIn(1f, maxOf(1f, rect.height - 2 * padding))
                 val ratio = minOf(boxW / imageData.width, boxH / imageData.height)
                 val drawW = imageData.width * ratio
@@ -222,7 +222,10 @@ class PdfSigningHelper(private val context: Context) {
 
         val lines = buildList {
             config.signerName?.takeIf { it.isNotEmpty() }?.let { add(line(it, fontBold, 9f)) }
-            config.signDate?.let { add(line("Ngày: ${formatDate(it)}", fontRegular, 7f)) }
+            // Không truyền ngày ký: dùng giờ hiện tại (như Dart / Windows).
+            val date = config.signDate?.let { formatDate(it) }
+                ?: SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(java.util.Date())
+            add(line("Ngày: $date", fontRegular, 7f))
             config.contact?.takeIf { it.isNotEmpty() }?.let { add(line("Email: $it", fontRegular, 7f)) }
             add(line("Location: ${location.ifEmpty { "N/A" }}", fontRegular, 7f))
         }
@@ -236,6 +239,9 @@ class PdfSigningHelper(private val context: Context) {
         // đặt sao cho tâm khối trùng tâm khung theo chiều dọc.
         val blockHeight = ascent(lines.first()) + (lines.size - 1) * lineStep + descent(lines.last())
         var baseline = (rect.height + blockHeight) / 2f - ascent(lines.first())
+        // Khối chữ cao hơn khung: giữ dòng đầu trong khung (như Dart / Windows).
+        val maxBaseline = rect.height - 5f / 2f - ascent(lines.first())
+        if (baseline > maxBaseline) baseline = maxBaseline
 
         for (line in lines) {
             canvas.beginText()
