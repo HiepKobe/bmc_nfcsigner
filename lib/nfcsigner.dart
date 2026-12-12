@@ -14,6 +14,11 @@ import 'src/public_key.dart';
 import 'src/pdf/pdf_document.dart' show PdfFormatException;
 import 'src/pdf/pdf_incremental_signer.dart';
 import 'src/pdf/signature_appearance.dart';
+import 'src/card_prompt.dart';
+import 'src/openpgp/apdu.dart';
+import 'src/openpgp/card_key.dart' hide EcdsaSignature;
+import 'src/openpgp/fingerprint.dart';
+import 'src/openpgp/openpgp_card.dart';
 
 // Xuất các model để người dùng plugin có thể truy cập dễ dàng
 export 'models/service_result.dart';
@@ -29,6 +34,19 @@ export 'src/card_prompt.dart';
 export 'src/card_reader_state.dart';
 export 'src/public_key.dart' show PublicKeyInfo, PublicKeyAlgorithm, EcCurve, EcdsaSignature, SignatureVerifier;
 export 'src/pdf/pdf_incremental_signer.dart' show PdfPreparedSignature, PdfSignatureMismatchException;
+
+// API OpenPGP (RSA + ECC, ký / wrap / unwrap) và USB token vân tay (S-USB Pro).
+// EcdsaSignature lấy từ src/public_key.dart (cùng hàm rawToDer / derToRaw).
+export 'src/openpgp/apdu.dart'
+    show ApduTransport, ApduResponse, PgpCardException, FingerprintFailure;
+export 'src/openpgp/fingerprint.dart';
+export 'src/openpgp/card_key.dart' hide EcdsaSignature;
+export 'src/openpgp/key_wrap.dart'
+    show KeyWrap, KeyWrapAlgorithm, ParsedWrappedKey;
+export 'src/openpgp/openpgp_card.dart';
+export 'src/openpgp/transport_factory.dart';
+
+part 'src/fingerprint_token.dart';
 /// Enum định nghĩa vai trò của khóa trên thẻ.
 enum KeyRole {
   /// Khóa dùng để ký (Signature)
@@ -628,7 +646,12 @@ class Nfcsigner {
   }
 
   static ServiceResult<T> _failAs<T>(ServiceResult<Object?> r) => ServiceResult.failure(
-      status: r.status, message: r.message, sw1: r.sw1, sw2: r.sw2);
+      status: r.status,
+      message: r.message,
+      sw1: r.sw1,
+      sw2: r.sw2,
+      fingerprintFailure: r.fingerprintFailure,
+      retriesLeft: r.retriesLeft);
 
   /// Cấu hình gửi xuống lớp native (Android: iText, Windows: PoDoFo): ảnh chữ
   /// ký đã cắt viền trong suốt / trắng và cờ "Chỉ hình ảnh" đã xác định, để
@@ -987,10 +1010,22 @@ class Nfcsigner {
     Future<ServiceResult<({Uint8List signature, Uint8List certificate})>> Function(
             Uint8List digestInfo)
         sign,
+  ) =>
+      _signXmlWith(xmlContent, certificate.keyAlgorithm, signatureConfig, sign);
+
+  /// Ký XML với khoá loại [keyAlgorithm]; [sign] ký DigestInfo và trả chữ ký
+  /// (RSA, hoặc ECDSA r||s) kèm chứng thư.
+  static Future<ServiceResult<String>> _signXmlWith(
+    String xmlContent,
+    PublicKeyAlgorithm keyAlgorithm,
+    XmlSignatureConfig? signatureConfig,
+    Future<ServiceResult<({Uint8List signature, Uint8List certificate})>> Function(
+            Uint8List digestInfo)
+        sign,
   ) async {
     try {
       var config = signatureConfig ?? const XmlSignatureConfig();
-      if (certificate.keyAlgorithm == PublicKeyAlgorithm.ec &&
+      if (keyAlgorithm == PublicKeyAlgorithm.ec &&
           config.signatureMethod == XmlSigner.rsaSha256) {
         config = XmlSignatureConfig.fromMap({
           ...config.toMap(),
@@ -1010,6 +1045,71 @@ class Nfcsigner {
       return ServiceResult.failure(status: CardStatus.unknownError, message: 'Lỗi ký XML: $e');
     }
   }
+
+  // ─── USB token vân tay (S-USB Pro) ──────────────────────────────
+  //
+  // Các hàm dưới mở kết nối tới applet vân tay, làm một việc rồi đóng. Cần
+  // nhiều thao tác trong một kết nối (quản lý vân tay, ký nhiều tài liệu) thì
+  // dùng FingerprintToken.open / FingerprintToken.run.
+
+  /// Đọc trạng thái vân tay của USB token (không cần PIN): chế độ, đã đăng
+  /// ký chưa, số lần thử, đã ghép cặp với S-USB chưa.
+  static Future<ServiceResult<FingerprintStatus>> getFingerprintStatus({
+    String? readerHint,
+  }) =>
+      FingerprintToken.run((t) async => ServiceResult.success(t.status),
+          task: CardTask.readKey, readerHint: readerHint);
+
+  /// Ký DigestInfo bằng vân tay trên USB token. Xem [FingerprintToken.sign].
+  static Future<ServiceResult<({Uint8List signature, Uint8List certificate})>>
+      fingerprintSign({
+    required Uint8List dataToSign,
+    FingerprintPromptCallback? onFingerprint,
+    String? pin,
+    String? readerHint,
+  }) =>
+          FingerprintToken.run((t) => t.sign(dataToSign, pin: pin),
+              onFingerprint: onFingerprint, task: CardTask.sign, readerHint: readerHint);
+
+  /// Ký PDF bằng vân tay trên USB token (S-USB Pro). Tham số giống
+  /// [signPdfWithPkcs11]; [onFingerprint] nhận lời nhắc chạm cảm biến; [pin]
+  /// ký bằng PIN thay cho vân tay (khi vân tay bị khoá / không có cảm biến).
+  static Future<ServiceResult<Uint8List>> signPdfWithFingerprint({
+    required Uint8List pdfBytes,
+    String reason = 'Ký duyệt!',
+    String location = '',
+    PdfSignatureConfig? signatureConfig,
+    FingerprintPromptCallback? onFingerprint,
+    String? pin,
+    String? readerHint,
+  }) =>
+      FingerprintToken.run(
+        (t) => t.signPdf(
+          pdfBytes: pdfBytes,
+          reason: reason,
+          location: location,
+          signatureConfig: signatureConfig,
+          pin: pin,
+        ),
+        onFingerprint: onFingerprint,
+        task: CardTask.signPdf,
+        readerHint: readerHint,
+      );
+
+  /// Ký XML (XML-DSig) bằng vân tay trên USB token (S-USB Pro).
+  static Future<ServiceResult<String>> signXmlWithFingerprint({
+    required String xmlContent,
+    XmlSignatureConfig? signatureConfig,
+    FingerprintPromptCallback? onFingerprint,
+    String? pin,
+    String? readerHint,
+  }) =>
+      FingerprintToken.run(
+        (t) => t.signXml(xmlContent: xmlContent, signatureConfig: signatureConfig, pin: pin),
+        onFingerprint: onFingerprint,
+        task: CardTask.signXml,
+        readerHint: readerHint,
+      );
 
   static Future<ServiceResult<T>> _pkcs11Guard<T>(Future<T> Function() body) async {
     try {
