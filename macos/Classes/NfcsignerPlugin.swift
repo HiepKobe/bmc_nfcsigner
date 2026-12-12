@@ -24,9 +24,87 @@ public class NfcsignerPlugin: NSObject, FlutterPlugin {
             handleGetCertificate(call: call, result: result)
         case "decryptData":
             handleDecryptData(call: call, result: result)
+        case "transportOpen":
+            handleTransportOpen(call: call, result: result)
+        case "transportTransmit":
+            handleTransportTransmit(call: call, result: result)
+        case "transportClose":
+            handleTransportClose(call: call, result: result)
         default:
             result(FlutterMethodNotImplemented)
         }
+    }
+
+    // MARK: - Transport APDU thô (OpenPgpCard / FingerprintToken phía Dart)
+    //
+    // Native chỉ mở thẻ, chuyển byte và đóng; giao thức OpenPGP (kể cả vân
+    // tay) nằm ở Dart. Dùng một MacUsbCardManager riêng: các handler cũ tự
+    // disconnect() khi xong việc, dùng chung thì chúng cắt ngang kết nối của
+    // Dart. TKSmartCard.beginSession là độc quyền, nên lệnh cũ gọi trong lúc
+    // transport đang mở sẽ thất bại thay vì chen APDU vào giữa.
+
+    private let transportManager = MacUsbCardManager()
+    private var transportHandle: String?
+
+    private func handleTransportOpen(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        transportManager.disconnect()
+        transportHandle = nil
+        guard transportManager.isReaderConnected() else {
+            result(FlutterError(code: "NO_READER",
+                                message: "Không tìm thấy đầu đọc thẻ / S-USB.", details: nil))
+            return
+        }
+        transportManager.connect { [weak self] success, message in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard success else {
+                    result(FlutterError(code: "NO_CARD",
+                                        message: message ?? "Không kết nối được thẻ.", details: nil))
+                    return
+                }
+                let handle = UUID().uuidString
+                self.transportHandle = handle
+                result(["handle": handle, "kind": "usb"])
+            }
+        }
+    }
+
+    private func handleTransportTransmit(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard let args = call.arguments as? [String: Any],
+              let handle = args["handle"] as? String,
+              let apdu = (args["apdu"] as? FlutterStandardTypedData)?.data else {
+            result(FlutterError(code: "INVALID_PARAMETERS", message: "Thiếu handle/apdu.", details: nil))
+            return
+        }
+        guard handle == transportHandle, transportManager.isConnected else {
+            result(FlutterError(code: "TRANSPORT_CLOSED", message: "Kết nối thẻ đã đóng.", details: nil))
+            return
+        }
+        transportManager.transmitApdu(apdu) { [weak self] data, sw1, sw2, error in
+            DispatchQueue.main.async {
+                if let error = error {
+                    // Thẻ rút ra giữa chừng: kết nối coi như đã chết.
+                    self?.transportManager.disconnect()
+                    self?.transportHandle = nil
+                    result(FlutterError(code: "COMMUNICATION_ERROR",
+                                        message: error.localizedDescription, details: nil))
+                    return
+                }
+                var out = data
+                out.append(sw1)
+                out.append(sw2)
+                result(FlutterStandardTypedData(bytes: out))
+            }
+        }
+    }
+
+    private func handleTransportClose(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        let handle = (call.arguments as? [String: Any])?["handle"] as? String
+        if handle == nil || handle == transportHandle {
+            transportManager.disconnect()
+            transportHandle = nil
+        }
+        result(nil)
     }
     
     // MARK: - Handlers
@@ -308,6 +386,8 @@ private class MacUsbCardManager {
         }
     }
     
+    var isConnected: Bool { currentCard != nil }
+
     func disconnect() {
         currentCard?.endSession()
         currentCard = nil

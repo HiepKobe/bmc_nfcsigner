@@ -166,6 +166,8 @@ class _MyCardScreenState extends State<MyCardScreen> {
 | `CardPrompt.events` (lời nhắc chạm thẻ) | ✅ | (sheet hệ thống) | — | — | — |
 | `CardReaderState` | ✅ | `attached` | — | `attached` | `attached` |
 | USB token qua PKCS#11 (`pkcs11*`, `signPdfWithPkcs11`, `signXmlWithPkcs11`, `Pkcs11Session`) | — | — | — | ✅ | — |
+| USB token vân tay S-USB Pro (`FingerprintToken`, `signPdfWithFingerprint`, `signXmlWithFingerprint`) | ✅ | ✅ (iOS 16+) | ✅ | ✅ | ✅ |
+| `OpenPgpCard` (RSA + ECC, wrap/unwrap) | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 "—" nghĩa là chưa hỗ trợ: hàm trả `CardStatus.operationNotSupported`, không bao giờ giả vờ thành công.
 
@@ -255,6 +257,36 @@ await Nfcsigner.pkcs11Sign(certificate: cert, pin: pin, dataToSign: digestInfo);
 * Sai PIN trả `CardStatus.authError`, thông báo kèm số lần thử còn lại nếu driver cho biết. Token có bàn phím/hộp thoại PIN riêng (`cert.protectedAuthPath`) có thể truyền `pin: ''`.
 * Khóa RSA và EC (P-256, P-384), SHA-256. Có thêm `pkcs11GetTokenInfo` (tình trạng PIN), `pkcs11Decrypt`, phiên ký nhiều tài liệu với một lần PIN (`pkcs11OpenSession` / `pkcs11RunInSession`).
 * Thư viện được giữ nạp suốt vòng đời ứng dụng; mọi thao tác PKCS#11 chạy tuần tự trên luồng nền.
+
+## 👆 Ký bằng USB token vân tay (S-USB Pro)
+
+S-USB Pro có thêm applet BMC có vân tay (`F0424D435047`) bên cạnh applet OpenPGP thường. Ký PDF/XML bằng một lần chạm cảm biến thay cho PIN, và quản lý vân tay ngay trong ứng dụng. Hướng dẫn đầy đủ: [`docs/FINGERPRINT_INTEGRATION.md`](docs/FINGERPRINT_INTEGRATION.md).
+
+```dart
+// Ký một tài liệu
+final r = await Nfcsigner.signPdfWithFingerprint(
+  pdfBytes: pdf,
+  signatureConfig: PdfSignatureConfig(signerName: 'Nguyễn Văn A'),
+  onFingerprint: (p) => showBanner(p.message), // "Chạm ngón tay lên cảm biến để ký"
+);
+if (r.fingerprintFailure == FingerprintFailure.notEnrolled) { /* mời đăng ký */ }
+
+// Quản lý + ký nhiều tài liệu trong một kết nối
+final token = (await FingerprintToken.open(onFingerprint: onPrompt)).data!;
+try {
+  if (!token.status.isEnrolled) await token.enroll(pin: pin);            // 4 lần chạm + xác nhận
+  await token.setPolicy(adminPin: admin, mode: FingerprintMode.pinOrFinger); // quản trị
+  final signed = await token.signPdf(pdfBytes: pdf);                     // vân tay
+  final byPin = await token.signPdf(pdfBytes: pdf, pin: pin);            // đường lui bằng PIN
+} finally {
+  await token.close();
+}
+```
+
+* Quản lý: `status` / `readStatus()`, `enroll`, `deleteFingerprint` (PIN người dùng); `setPolicy` (`pinOnly` / `pinOrFinger` / `fingerOnly`, số lần thử, mở khoá vân tay), `deleteAllFingerprints`, `pairWithDevice` (PIN quản trị).
+* Lỗi vân tay ở `ServiceResult.fingerprintFailure` (`notEnrolled`, `noMatch`, `blocked`, `notPaired`, `noSensor`, `sensorError`) và `ServiceResult.retriesLeft`.
+* Vân tay chỉ dùng được khi cắm S-USB qua USB (cảm biến nằm trên S-USB); qua NFC hãy truyền `pin:`.
+* iOS: thêm `F0424D435047` vào `com.apple.developer.nfc.readersession.iso7816.select-identifiers`. macOS/iOS USB: entitlement `com.apple.security.smartcard`. Linux: `pcscd`.
 
 ## 📚 API Chi tiết
 

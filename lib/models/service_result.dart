@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import '../src/openpgp/apdu.dart' show FingerprintFailure, PgpCardException;
 import 'card_status.dart';
 
 /// Một lớp toàn diện để đóng gói kết quả từ các thao tác với thẻ thông minh.
@@ -19,6 +20,14 @@ class ServiceResult<T> {
   /// Mã trạng thái SW2 gốc từ phản hồi APDU (nếu có). Rất hữu ích để gỡ lỗi.
   final int? sw2;
 
+  /// Vì sao thao tác bằng vân tay thất bại (USB token vân tay S-USB Pro);
+  /// `null` với các lỗi khác.
+  final FingerprintFailure? fingerprintFailure;
+
+  /// Số lần thử còn lại (PIN hoặc vân tay), khi lỗi là sai PIN / vân tay
+  /// không khớp.
+  final int? retriesLeft;
+
   /// Getter tiện lợi để kiểm tra thao tác có thành công hay không.
   bool get isSuccess => status == CardStatus.ok;
 
@@ -26,7 +35,9 @@ class ServiceResult<T> {
   ServiceResult.success(this.data, {this.message = 'Thành công'})
       : status = CardStatus.ok,
         sw1 = 0x90,
-        sw2 = 0x00;
+        sw2 = 0x00,
+        fingerprintFailure = null,
+        retriesLeft = null;
 
   /// Constructor cho trường hợp thất bại.
   ServiceResult.failure({
@@ -34,7 +45,20 @@ class ServiceResult<T> {
     required this.message,
     this.sw1,
     this.sw2,
+    this.fingerprintFailure,
+    this.retriesLeft,
   }) : data = null;
+
+  /// Chuyển lỗi của API OpenPGP ([PgpCardException]) sang [ServiceResult].
+  factory ServiceResult.fromPgpCardException(PgpCardException e) =>
+      ServiceResult.failure(
+        status: e.status,
+        message: e.message,
+        sw1: e.sw == null ? null : e.sw! >> 8,
+        sw2: e.sw == null ? null : e.sw! & 0xFF,
+        fingerprintFailure: e.fingerprint,
+        retriesLeft: e.retriesLeft,
+      );
 
   /// Factory constructor để tạo một `ServiceResult` từ một `PlatformException`.
   /// Điều này giúp chuyển đổi lỗi từ lớp native sang lớp kết quả một cách nhất quán.
@@ -68,6 +92,8 @@ class ServiceResult<T> {
         return CardStatus.invalidParameters;
       case 'OPERATION_NOT_SUPPORTED':
         return CardStatus.operationNotSupported;
+      case 'USER_CANCELED':
+        return CardStatus.userCanceled;
       default:
         return CardStatus.unknownError;
     }

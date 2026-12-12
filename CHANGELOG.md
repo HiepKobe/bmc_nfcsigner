@@ -20,6 +20,13 @@
 * Nền tảng chưa hỗ trợ một hàm trả `CardStatus.operationNotSupported` thay vì `unknownError`.
 
 ### Tính năng
+* **USB token vân tay (S-USB Pro, applet BMC `F0424D435047`)** — mang từ `nfcsigner` 3.1:
+  * `FingerprintToken` (trả `ServiceResult`): trạng thái vân tay, đăng ký / xoá vân tay (PIN người dùng), chính sách mở khoá `pinOnly` / `pinOrFinger` / `fingerOnly`, xoá mọi vân tay, ghép cặp với S-USB (PIN quản trị); ký DigestInfo / PDF / XML bằng vân tay, hoặc bằng PIN khi vân tay bị khoá / không có cảm biến. Lời nhắc chạm cảm biến qua `onFingerprint`.
+  * Hàm một lần: `Nfcsigner.getFingerprintStatus`, `fingerprintSign`, `signPdfWithFingerprint`, `signXmlWithFingerprint`.
+  * `ServiceResult.fingerprintFailure` (`notEnrolled`, `noMatch`, `blocked`, `notPaired`, `noSensor`, `sensorError`) và `ServiceResult.retriesLeft`.
+  * API OpenPGP bên dưới: `OpenPgpCard` (RSA + ECC, ký / wrap / unwrap / xác thực, chứng thư, đổi PIN, `…WithFingerprint`), `KeyWrap`, `CardPublicKey`. Transport: PC/SC qua `dart:ffi` (Windows, Linux), `transportOpen/Transmit/Close` native (Android USB/NFC, iOS USB/NFC, macOS CryptoTokenKit).
+  * `CardStatus.integrityError`, `CardStatus.userCanceled`. Phụ thuộc mới: `ffi`, `pointycastle`.
+  * Hướng dẫn: `docs/FINGERPRINT_INTEGRATION.md`. Example: biểu tượng vân tay trên thanh tiêu đề.
 * Windows: ký bằng mọi USB token có driver PKCS#11 (VNPT-CA, Viettel-CA…): `Nfcsigner.pkcs11ListCertificates`, `pkcs11Sign`, `signPdfWithPkcs11`, `signXmlWithPkcs11`, model `Pkcs11Certificate`.
 * PKCS#11 (Windows): `pkcs11GetTokenInfo` (tình trạng PIN), `pkcs11Decrypt`, phiên đăng nhập một lần `pkcs11OpenSession` / `pkcs11RunInSession` / `Pkcs11Session` (tự đóng khi rảnh), khóa EC P-256/P-384 (CKM_ECDSA), `Pkcs11Certificate.publicKey`. Hướng dẫn tích hợp: `docs/PKCS11_INTEGRATION.md`.
 * Ký PDF (Dart, kể cả `completePdfSignature` cho MSSP) và ký XML hỗ trợ chứng thư EC: CMS `ecdsa-with-SHA256`, XML-DSig `ecdsa-sha256`. Thêm `PublicKeyInfo`, `SignatureVerifier`, `EcdsaSignature`.

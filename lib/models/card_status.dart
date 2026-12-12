@@ -34,6 +34,13 @@ enum CardStatus {
   /// Thiết bị không hỗ trợ NFC hoặc NFC đang bị tắt.
   nfcUnavailable,
 
+  /// Dữ liệu đã mã hoá không qua được kiểm tra toàn vẹn: hỏng, bị sửa, hoặc
+  /// mở sai mục đích (context khác lúc bọc khoá).
+  integrityError,
+
+  /// Người dùng huỷ (đóng lời nhắc chạm thẻ NFC, bấm Huỷ).
+  userCanceled,
+
   /// Một lỗi không xác định đã xảy ra.
   unknownError,
 }
@@ -60,6 +67,10 @@ extension CardStatusExtension on CardStatus {
         return 'Không tìm thấy thẻ';
       case CardStatus.nfcUnavailable:
         return 'NFC không có sẵn';
+      case CardStatus.integrityError:
+        return 'Dữ liệu hỏng, bị sửa hoặc sai mục đích sử dụng';
+      case CardStatus.userCanceled:
+        return 'Người dùng đã huỷ';
       case CardStatus.unknownError:
         return 'Lỗi không xác định';
       }

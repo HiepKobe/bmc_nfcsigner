@@ -19,6 +19,7 @@ import com.bmc.nfcsigner.models.SignatureConfig
 import com.bmc.nfcsigner.nfc.NfcCardManager
 import com.bmc.nfcsigner.pdf.PdfSigningHelper
 import com.bmc.nfcsigner.pdf.PinVerificationException
+import com.bmc.nfcsigner.transport.ApduTransportHost
 import com.bmc.nfcsigner.usb.UsbCardManager
 import com.bmc.nfcsigner.usb.UsbDeviceManager
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -76,6 +77,9 @@ class NfcsignerPlugin : FlutterPlugin, MethodCallHandler, ActivityAware, NfcAdap
   private var promptSink: EventChannel.EventSink? = null
   private var readerStateSink: EventChannel.EventSink? = null
   private var usbAttachReceiver: BroadcastReceiver? = null
+
+  /** Transport APDU thô cho API OpenPgpCard / FingerprintToken phía Dart. */
+  private lateinit var transportHost: ApduTransportHost
 
   // ---------------------------------------------------------------------------
   // Kết quả trả về Dart: luôn trên main thread, và đúng một lần.
@@ -138,6 +142,17 @@ class NfcsignerPlugin : FlutterPlugin, MethodCallHandler, ActivityAware, NfcAdap
     nfcAdapter = NfcAdapter.getDefaultAdapter(applicationContext)
     nfcCardManager = NfcCardManager()
 
+    transportHost = ApduTransportHost(
+      nfcAdapter = { nfcAdapter },
+      activity = { currentActivity },
+      usbAttached = { isUsbReaderConnected() },
+      usbCardManager = { if (this::usbCardManager.isInitialized) usbCardManager else null },
+      ensureUsbPermission = { callback -> ensureUsbPermission(callback) },
+      legacyBusy = { busy.get() },
+      readerCallback = this,
+      emitPrompt = { state, task -> emitPromptTask(state, task) },
+    )
+
     try {
       usbDeviceManager = UsbDeviceManager(applicationContext)
       usbCardManager = UsbCardManager(usbDeviceManager)
@@ -147,6 +162,7 @@ class NfcsignerPlugin : FlutterPlugin, MethodCallHandler, ActivityAware, NfcAdap
   }
 
   override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+    transportHost.shutdown()
     channel.setMethodCallHandler(null)
     promptChannel.setStreamHandler(null)
     readerStateChannel.setStreamHandler(null)
@@ -174,6 +190,9 @@ class NfcsignerPlugin : FlutterPlugin, MethodCallHandler, ActivityAware, NfcAdap
     // Không còn Activity thì reader mode cũng tắt: huỷ lệnh đang chờ, đừng để
     // Future phía Dart treo.
     cancelPending("CANCELLED", "Ứng dụng đã rời màn hình trong lúc chờ thẻ.")
+    // Chờ chạm NFC cần Activity; kết nối đang mở (USB) thì giữ, để xoay màn
+    // hình giữa lúc chờ vân tay không cắt ngang thao tác.
+    transportHost.cancelPendingOpen()
     if (this::usbDeviceManager.isInitialized) usbDeviceManager.cleanup()
     currentActivity = null
   }
@@ -183,12 +202,16 @@ class NfcsignerPlugin : FlutterPlugin, MethodCallHandler, ActivityAware, NfcAdap
   // ---------------------------------------------------------------------------
 
   override fun onMethodCall(call: MethodCall, result: Result) {
+    // transportOpen / transportTransmit / transportClose (OpenPgpCard, vân tay)
+    if (transportHost.handle(call, result)) return
+
     when (call.method) {
       "isCardReaderAttached" -> {
         result.success(isUsbReaderConnected())
         return
       }
       "cancelNfcWait", "cancelNfc" -> {
+        transportHost.cancelPendingOpen()
         cancelPending("CANCELLED", "Thao tác đã bị hủy.")
         result.success(true)
         return
@@ -202,7 +225,7 @@ class NfcsignerPlugin : FlutterPlugin, MethodCallHandler, ActivityAware, NfcAdap
       return
     }
 
-    if (!busy.compareAndSet(false, true)) {
+    if (transportHost.isActive || !busy.compareAndSet(false, true)) {
       result.error("BUSY", "Đang có một thao tác thẻ khác chưa hoàn tất.", null)
       return
     }
@@ -248,6 +271,8 @@ class NfcsignerPlugin : FlutterPlugin, MethodCallHandler, ActivityAware, NfcAdap
   }
 
   override fun onTagDiscovered(tag: Tag?) {
+    // Thẻ dành cho transportOpen đang chờ (OpenPgpCard phía Dart).
+    if (tag != null && transportHost.onTag(tag)) return
     // Gọi trên binder thread — lấy lệnh đang chờ trên main thread cho an toàn.
     mainHandler.post {
       val request = pending ?: return@post
@@ -307,6 +332,14 @@ class NfcsignerPlugin : FlutterPlugin, MethodCallHandler, ActivityAware, NfcAdap
     } catch (e: Exception) {
       false
     }
+  }
+
+  /** Xin quyền đầu đọc USB nếu chưa có; [callback] chạy trên luồng chính. */
+  private fun ensureUsbPermission(callback: (Boolean) -> Unit) {
+    if (!this::usbDeviceManager.isInitialized) return callback(false)
+    if (usbDeviceManager.hasPermission()) return callback(true)
+    if (currentActivity == null) return callback(false)
+    usbDeviceManager.requestPermission { granted -> mainHandler.post { callback(granted) } }
   }
 
   private fun handleUsbRequest(call: MethodCall, result: OnceResult) {
@@ -384,9 +417,11 @@ class NfcsignerPlugin : FlutterPlugin, MethodCallHandler, ActivityAware, NfcAdap
   // Lời nhắc chạm thẻ (Android không tự hiện gì khi bật reader mode)
   // ---------------------------------------------------------------------------
 
-  private fun emitPrompt(state: String, call: MethodCall) {
+  private fun emitPrompt(state: String, call: MethodCall) = emitPromptTask(state, taskOf(call))
+
+  private fun emitPromptTask(state: String, task: String) {
     val sink = promptSink ?: return
-    val event = mapOf("state" to state, "task" to taskOf(call))
+    val event = mapOf("state" to state, "task" to task)
     mainHandler.post { sink.success(event) }
   }
 

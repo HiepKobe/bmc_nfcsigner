@@ -78,6 +78,9 @@ class UsbCardManager(private val usbDeviceManager: UsbDeviceManager) {
         return@withContext true
     }
 
+    /** Transceiver đang mở, cho transport APDU thô (null nếu chưa connect). */
+    fun currentTransceiver(): Transceiver? = transceiver
+
     fun getCardOperationManager(): CardOperationManager {
         return cardOperationManager ?: throw IllegalStateException("USB card manager not initialized")
     }

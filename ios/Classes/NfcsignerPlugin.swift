@@ -42,6 +42,7 @@ public class NfcsignerPlugin: NSObject, FlutterPlugin, NFCTagReaderSessionDelega
                 self.session = nil
             }
             self.cleanup()
+            self.cancelPendingTransportOpen()
         }
     }
 
@@ -56,6 +57,26 @@ public class NfcsignerPlugin: NSObject, FlutterPlugin, NFCTagReaderSessionDelega
     }
 
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+        // Transport APDU thô cho OpenPgpCard / FingerprintToken phía Dart.
+        switch call.method {
+        case "transportOpen":
+            handleTransportOpen(call: call, result: result)
+            return
+        case "transportTransmit":
+            handleTransportTransmit(call: call, result: result)
+            return
+        case "transportClose":
+            let args = call.arguments as? [String: Any]
+            let handle = args?["handle"] as? String
+            if handle == nil || handle == transportHandle {
+                closeTransport(message: args?["message"] as? String)
+            }
+            result(nil)
+            return
+        default:
+            break
+        }
+
         if call.method == "cancelNfc" || call.method == "cancelNfcWait" {
             cancelSession()
             result(true)
@@ -87,6 +108,15 @@ public class NfcsignerPlugin: NSObject, FlutterPlugin, NFCTagReaderSessionDelega
 
         guard supportedCardMethods.contains(call.method) else {
             result(FlutterMethodNotImplemented)
+            return
+        }
+
+        // Thẻ chỉ phục vụ một kết nối: đang mở transport (OpenPgpCard) thì
+        // lệnh kiểu cũ không được chen vào.
+        if transportHandle != nil || pendingTransportOpen != nil {
+            result(FlutterError(code: "BUSY",
+                                message: "Đang có một kết nối thẻ khác (OpenPgpCard) chưa đóng.",
+                                details: nil))
             return
         }
 
@@ -383,6 +413,10 @@ public class NfcsignerPlugin: NSObject, FlutterPlugin, NFCTagReaderSessionDelega
     public func tagReaderSessionDidBecomeActive(_ session: NFCTagReaderSession) {}
 
     public func tagReaderSession(_ session: NFCTagReaderSession, didInvalidateWithError error: Error) {
+        if session === transportSession {
+            transportDidInvalidate(session: session, error: error)
+            return
+        }
         if let nfcError = error as? NFCReaderError {
             if nfcError.code == .readerSessionInvalidationErrorUserCanceled {
                 pendingResult?(FlutterError(code: "CANCELLED", message: "User cancelled", details: nil))
@@ -396,6 +430,10 @@ public class NfcsignerPlugin: NSObject, FlutterPlugin, NFCTagReaderSessionDelega
     }
 
     public func tagReaderSession(_ session: NFCTagReaderSession, didDetect tags: [NFCTag]) {
+        if session === transportSession {
+            transportDidDetect(tags: tags, session: session)
+            return
+        }
         guard tags.count == 1 else {
             session.invalidate(errorMessage: "Phát hiện nhiều thẻ. Vui lòng chỉ sử dụng một thẻ.")
             pendingResult?(FlutterError(code: "COMMUNICATION_ERROR", message: "Phát hiện nhiều thẻ.", details: nil))
@@ -919,6 +957,203 @@ public class NfcsignerPlugin: NSObject, FlutterPlugin, NFCTagReaderSessionDelega
         self.pendingCall = nil
         self.pendingResult = nil
         self.session = nil
+    }
+
+    // MARK: - Transport APDU thô (OpenPgpCard / FingerprintToken phía Dart)
+    //
+    // Native chỉ mở thẻ (USB nếu có đầu đọc, không thì NFC), chuyển byte và
+    // đóng; giao thức OpenPGP (kể cả vân tay) nằm ở Dart. Trên NFC, kết nối
+    // sống trong một NFCTagReaderSession riêng (transportSession) — iOS giới
+    // hạn khoảng 60 giây và cắt khi app vào nền.
+    //
+    // Hợp đồng kênh (khớp lib/src/openpgp/method_channel_transport.dart):
+    //  - transportOpen {task?, prompt?}   → {handle, kind: "usb"|"nfc"}
+    //  - transportTransmit {handle, apdu} → Data (data ‖ SW1 ‖ SW2)
+    //  - transportClose {handle, message?}
+    //
+    // Dùng UsbCardManager riêng: các handler cũ tự disconnect() khi xong việc.
+
+    private let transportUsb = UsbCardManager()
+    private var transportHandle: String?
+    private var transportKind: String?
+    private var transportTag: NFCISO7816Tag?
+    private var transportSession: NFCTagReaderSession?
+    private var pendingTransportOpen: FlutterResult?
+
+    private func transportPrompt(task: String?) -> String {
+        switch task {
+        // Khớp tên CardTask phía Dart.
+        case "sign", "signPdf", "signXml": return "Giữ thẻ sát iPhone để ký."
+        case "decrypt": return "Giữ thẻ sát iPhone để giải mã."
+        case "verifyCard": return "Giữ thẻ sát iPhone để xác nhận thẻ."
+        case "readSigningKey", "readDecryptionKey", "readKey": return "Giữ thẻ sát iPhone để đọc khoá."
+        case "readCertificate": return "Giữ thẻ sát iPhone để đọc chứng thư."
+        default: return "Giữ thẻ sát iPhone."
+        }
+    }
+
+    private func handleTransportOpen(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        let args = call.arguments as? [String: Any]
+        if pendingResult != nil {
+            result(FlutterError(code: "BUSY",
+                                message: "Đang có một thao tác thẻ khác chưa hoàn tất.", details: nil))
+            return
+        }
+        closeTransport(message: nil)
+
+        if transportUsb.isReaderConnected() {
+            transportUsb.connect { [weak self] success, message in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    guard success else {
+                        result(FlutterError(code: "NO_CARD",
+                                            message: message ?? "Không kết nối được thẻ.", details: nil))
+                        return
+                    }
+                    let handle = UUID().uuidString
+                    self.transportHandle = handle
+                    self.transportKind = "usb"
+                    result(["handle": handle, "kind": "usb"])
+                }
+            }
+            return
+        }
+
+        guard NFCTagReaderSession.readingAvailable else {
+            result(FlutterError(code: "NFC_UNAVAILABLE", message: "Thiết bị không hỗ trợ NFC.", details: nil))
+            return
+        }
+        cancelPendingTransportOpen()
+        pendingTransportOpen = result
+        let alert = (args?["prompt"] as? String) ?? transportPrompt(task: args?["task"] as? String)
+        DispatchQueue.main.async {
+            let session = NFCTagReaderSession(pollingOption: .iso14443, delegate: self, queue: nil)
+            session?.alertMessage = alert
+            self.transportSession = session
+            session?.begin()
+        }
+    }
+
+    /// Huỷ transportOpen đang chờ chạm thẻ NFC (nếu có).
+    private func cancelPendingTransportOpen() {
+        guard let result = pendingTransportOpen else { return }
+        pendingTransportOpen = nil
+        transportSession?.invalidate()
+        result(FlutterError(code: "USER_CANCELED", message: "Đã huỷ chờ thẻ.", details: nil))
+    }
+
+    private func transportDidDetect(tags: [NFCTag], session: NFCTagReaderSession) {
+        guard tags.count == 1, let tag = tags.first else {
+            session.alertMessage = "Phát hiện nhiều thẻ. Chỉ để một thẻ sát máy."
+            session.restartPolling()
+            return
+        }
+        session.connect(to: tag) { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self = self, let result = self.pendingTransportOpen else { return }
+                self.pendingTransportOpen = nil
+                if let error = error {
+                    session.invalidate(errorMessage: "Không thể kết nối với thẻ.")
+                    result(FlutterError(code: "COMMUNICATION_ERROR",
+                                        message: error.localizedDescription, details: nil))
+                    return
+                }
+                guard case let .iso7816(iso) = tag else {
+                    session.invalidate(errorMessage: "Thẻ không tương thích (ISO 7816).")
+                    result(FlutterError(code: "TAG_NOT_SUPPORTED",
+                                        message: "Thẻ không tương thích (ISO 7816).", details: nil))
+                    return
+                }
+                let handle = UUID().uuidString
+                self.transportHandle = handle
+                self.transportKind = "nfc"
+                self.transportTag = iso
+                session.alertMessage = "Đang làm việc với thẻ… giữ yên."
+                result(["handle": handle, "kind": "nfc"])
+            }
+        }
+    }
+
+    private func transportDidInvalidate(session: NFCTagReaderSession, error: Error) {
+        DispatchQueue.main.async {
+            if let result = self.pendingTransportOpen {
+                self.pendingTransportOpen = nil
+                let canceled = (error as? NFCReaderError)?.code == .readerSessionInvalidationErrorUserCanceled
+                result(FlutterError(code: canceled ? "USER_CANCELED" : "COMMUNICATION_ERROR",
+                                    message: error.localizedDescription, details: nil))
+            }
+            // Phiên đang dùng bị đóng (transportClose, hết giờ, app vào nền):
+            // lệnh gửi sau đó nhận TRANSPORT_CLOSED.
+            if self.transportKind == "nfc" {
+                self.transportHandle = nil
+                self.transportKind = nil
+                self.transportTag = nil
+            }
+            if self.transportSession === session { self.transportSession = nil }
+        }
+    }
+
+    private func handleTransportTransmit(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard let args = call.arguments as? [String: Any],
+              let handle = args["handle"] as? String,
+              let apdu = (args["apdu"] as? FlutterStandardTypedData)?.data else {
+            result(FlutterError(code: "INVALID_PARAMETERS", message: "Thiếu handle/apdu.", details: nil))
+            return
+        }
+        guard handle == transportHandle else {
+            result(FlutterError(code: "TRANSPORT_CLOSED", message: "Kết nối thẻ đã đóng.", details: nil))
+            return
+        }
+
+        let finish: (Data, UInt8, UInt8, Error?) -> Void = { [weak self] data, sw1, sw2, error in
+            DispatchQueue.main.async {
+                if let error = error {
+                    self?.closeTransport(message: nil)
+                    result(FlutterError(code: "COMMUNICATION_ERROR",
+                                        message: error.localizedDescription, details: nil))
+                    return
+                }
+                var out = data
+                out.append(sw1)
+                out.append(sw2)
+                result(FlutterStandardTypedData(bytes: out))
+            }
+        }
+
+        if transportKind == "usb" {
+            guard transportUsb.isConnected() else {
+                result(FlutterError(code: "TRANSPORT_CLOSED", message: "Thẻ đã bị rút.", details: nil))
+                return
+            }
+            transportUsb.transmitApdu(apdu, completion: finish)
+            return
+        }
+
+        guard let tag = transportTag else {
+            result(FlutterError(code: "TRANSPORT_CLOSED", message: "Kết nối thẻ đã đóng.", details: nil))
+            return
+        }
+        guard let command = NFCISO7816APDU(data: apdu) else {
+            result(FlutterError(code: "INVALID_PARAMETERS", message: "APDU không hợp lệ.", details: nil))
+            return
+        }
+        tag.sendCommand(apdu: command) { data, sw1, sw2, error in
+            finish(data, sw1, sw2, error)
+        }
+    }
+
+    /// Đóng kết nối transport hiện tại (nếu có).
+    private func closeTransport(message: String?) {
+        let kind = transportKind
+        transportHandle = nil
+        transportKind = nil
+        transportTag = nil
+        if kind == "usb" {
+            transportUsb.disconnect()
+        } else if kind == "nfc", let s = transportSession {
+            s.alertMessage = message ?? "Xong."
+            s.invalidate()
+        }
     }
 
     func dataWithHexString(hex: String) -> Data {

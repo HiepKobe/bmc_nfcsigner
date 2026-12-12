@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:nfcsigner/nfcsigner.dart';
+import 'fingerprint_page.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart';
@@ -569,6 +570,15 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Ví dụ Plugin Ký số'),
+        actions: [
+          IconButton(
+            tooltip: 'USB token vân tay (S-USB Pro)',
+            icon: const Icon(Icons.fingerprint),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const FingerprintPage()),
+            ),
+          ),
+        ],
       ),
       body: Padding(
         padding: const EdgeInsets.all(24.0),
