@@ -1,7 +1,9 @@
-## Unreleased
+## 2.1.1
 
 ### Bảo mật
 * Android: log gỡ lỗi chỉ bật ở bản debuggable, ghi vào bộ nhớ riêng của app thay vì bộ nhớ ngoài; APDU được che (không còn ghi PIN, không ghi dữ liệu phản hồi). iOS/macOS: che APDU trong log DEBUG.
+* Android: khi khởi động, xoá file `ccid_debug.log` do bản cũ để lại trong bộ nhớ ngoài (có thể chứa PIN dạng rõ, kể cả ở bản release). Người từng dùng bản cũ nên đổi PIN.
+* Windows: reset thẻ sau mỗi thao tác để xoá trạng thái PIN đã xác thực (trước đây tiến trình khác có thể ký / giải mã mà không cần PIN); các thao tác thẻ chạy lần lượt.
 
 ### Sửa lỗi
 * PKCS#11 (Windows): lỗi do driver token báo bằng bảng mã ANSI (ví dụ CP1258) làm kênh Flutter không giải mã được, khiến ứng dụng chỉ nhận `invalidParameters` / "Missing extension byte". Nay:

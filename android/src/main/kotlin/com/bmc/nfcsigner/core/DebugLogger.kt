@@ -35,15 +35,30 @@ class DebugLogger(private val tag: String) {
          */
         fun init(context: Context) {
             enabled = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            deleteLegacyLogs(context)
             if (!enabled) {
                 logFile = null
                 return
             }
-            logFile = File(context.filesDir, "ccid_debug.log")
+            logFile = File(context.filesDir, LOG_FILE_NAME)
             try {
                 FileWriter(logFile, true).use { writer ->
                     writer.appendLine("\n===== Session ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())} =====")
                 }
+            } catch (_: Exception) {}
+        }
+
+        /**
+         * Xoá log do bản plugin cũ để lại: bản đó ghi APDU thô (có PIN dạng rõ)
+         * vào bộ nhớ ngoài, kể cả ở bản release. Chạy mỗi lần khởi động, nên lần
+         * nào chưa xoá được (bộ nhớ ngoài chưa sẵn sàng) thì lần sau xoá tiếp.
+         */
+        private fun deleteLegacyLogs(context: Context) {
+            try {
+                context.getExternalFilesDir(null)?.let { File(it, LOG_FILE_NAME).delete() }
+                // Bản cũ lùi về filesDir khi không có bộ nhớ ngoài. Bản debug hiện
+                // tại cũng dùng file này (đã che dữ liệu), nên chỉ xoá ở release.
+                if (!enabled) File(context.filesDir, LOG_FILE_NAME).delete()
             } catch (_: Exception) {}
         }
 
@@ -60,6 +75,7 @@ class DebugLogger(private val tag: String) {
         /** Trả về đường dẫn log file */
         fun getLogFile(): File? = logFile
 
+        private const val LOG_FILE_NAME = "ccid_debug.log"
         private const val INS_VERIFY = 0x20
         private const val INS_CHANGE_REFERENCE_DATA = 0x24
         private const val INS_RESET_RETRY_COUNTER = 0x2C

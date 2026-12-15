@@ -19,6 +19,7 @@
 #include <ctime>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -370,6 +371,22 @@ void NfcsignerPlugin::HandleIsCardReaderAttached(
   }).detach();
 }
 
+// Các thao tác thẻ phải chạy lần lượt: kết thúc mỗi thao tác là reset thẻ, nếu
+// chạy chồng nhau thì reset của lệnh này làm hỏng lệnh kia.
+std::mutex &CardMutex() {
+  static std::mutex m;
+  return m;
+}
+
+// Ngắt kết nối và reset thẻ để xoá trạng thái PIN đã xác thực. Dùng
+// SCARD_LEAVE_CARD thì tiến trình khác có thể ký / giải mã mà không cần PIN.
+void DisconnectAndReset(SCARDHANDLE hCard) {
+  if (SCardDisconnect(hCard, SCARD_RESET_CARD) != SCARD_S_SUCCESS) {
+    // Không reset được (ví dụ thẻ đã rút): vẫn phải nhả kết nối.
+    SCardDisconnect(hCard, SCARD_LEAVE_CARD);
+  }
+}
+
 // Wrapper for an entire card operation (Runs on a background thread so it NEVER
 // blocks the Win32/Flutter UI loop)
 template <typename Func>
@@ -377,6 +394,7 @@ void CardOperation(
     Func &&operation,
     std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   std::thread([op = std::forward<Func>(operation), result]() mutable {
+    std::lock_guard<std::mutex> lock(CardMutex());
     SCARDCONTEXT hContext = 0;
     SCARDHANDLE hCard = 0;
     DWORD dwActiveProtocol = 0;
@@ -433,13 +451,13 @@ void CardOperation(
                     << (dwActiveProtocol == SCARD_PROTOCOL_T0 ? "T0" : "T1")
                     << std::endl;
           op(hCard, dwActiveProtocol);
-          SCardDisconnect(hCard, SCARD_LEAVE_CARD);
+          DisconnectAndReset(hCard);
           hCard = 0;
           SCardReleaseContext(hContext);
           hContext = 0;
           return;
         } catch (const CardError &ce) {
-          SCardDisconnect(hCard, SCARD_LEAVE_CARD);
+          DisconnectAndReset(hCard);
           hCard = 0;
           lastErrorCode = ce.code();
           lastErrorMsg = ce.what();
@@ -467,7 +485,7 @@ void CardOperation(
     }
 
     if (hCard)
-      SCardDisconnect(hCard, SCARD_LEAVE_CARD);
+      DisconnectAndReset(hCard);
     if (hContext)
       SCardReleaseContext(hContext);
   }).detach();
