@@ -390,7 +390,10 @@ class OpenPgpCard {
   Future<PinStatus> readPinStatus() => _run(() async {
         final data = await _expectOk(
             _send(Apdu.build(0x00, 0xCA, 0x00, 0xC4, le: 0)), 'GET DATA C4');
-        final c4 = Tlv.findIn(Tlv.parseAll(data), 0xC4)?.value ?? data;
+        // GET DATA của DO nguyên thuỷ trả giá trị thô; chỉ bóc TLV khi thẻ kèm
+        // tag. Byte 0 của giá trị C4 là 00/01 nên không thể nhầm với tag C4.
+        final tagged = data.isNotEmpty && data[0] == 0xC4;
+        final c4 = tagged ? Tlv.parseAll(data).first.value : data;
         return PinStatus.parse(c4);
       });
 

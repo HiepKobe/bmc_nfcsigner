@@ -659,7 +659,8 @@ class PqcCard {
       final v = await _transmit(Apdu.build(0x00, 0x20, 0x00, ref, data: pin));
       if (ref == 0x81) _pinVerified = v.isOk;
       if (!v.isOk) {
-        throw _error(v.sw, ref == 0x83 ? 'Xác thực PIN quản trị' : 'Xác thực PIN');
+        throw _error(v.sw,
+            ref == 0x83 ? 'Xác thực PIN quản trị ML-DSA' : 'Xác thực PIN ML-DSA');
       }
     } finally {
       Bytes.wipe(pin);

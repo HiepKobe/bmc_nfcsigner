@@ -186,7 +186,7 @@ final trusted = cert.isValidAt(DateTime.now()) &&
 | Vân tay không khớp, hoặc hết giờ chờ chạm (cũng mất một lượt) | `fingerprintFailure == noMatch`, `retriesLeft` | Thử lại |
 | Hết lượt vân tay | `fingerprintFailure == blocked` | Ký bằng PIN, hoặc nhờ quản trị |
 | Chưa đăng ký ngón | `fingerprintFailure == notEnrolled` | Ký bằng PIN, hoặc đăng ký (mục 7) |
-| Sai PIN | `authError`, `retriesLeft` | Hỏi lại PIN. Đừng tự thử lại |
+| Sai PIN | `authError`, `retriesLeft`; `message` ghi `PIN ML-DSA` nếu sai PIN của applet ML-DSA | Hỏi lại PIN. Đừng tự thử lại |
 | PDF hỏng hoặc có mật khẩu, trang không tồn tại, chứng thư sai | `invalidParameters` | Báo `message` |
 | Chữ ký trả về không khớp khoá hoặc chứng thư | `integrityError` | Không lưu file, kiểm tra thiết bị |
 

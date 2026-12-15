@@ -117,6 +117,13 @@ void main() {
     final wrong = await Nfcsigner.signPdfHybridMlDsa(pdfBytes: pdf, pin: '123456');
     expect(wrong.status, CardStatus.authError);
     expect(wrong.retriesLeft, 2);
+    expect(wrong.message, 'Xác thực PIN ML-DSA: sai PIN, còn 2 lần thử');
+
+    // Sai PIN của thẻ: câu báo không nhắc ML-DSA, applet ML-DSA không mất lượt.
+    final wrongCard = await Nfcsigner.signPdfHybridMlDsa(
+        pdfBytes: pdf, pin: '000000', mlDsaPin: '654321');
+    expect(wrongCard.message, 'Xác thực PIN: sai PIN, còn 2 lần thử');
+    expect((await Nfcsigner.getMlDsaStatus()).data!.pinTriesLeft, 2);
 
     final r = await Nfcsigner.signPdfHybridMlDsa(
         pdfBytes: pdf, pin: '123456', mlDsaPin: '654321', onFingerprint: prompts.add);

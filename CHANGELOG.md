@@ -1,3 +1,11 @@
+## 2.1.2
+
+### Sửa lỗi
+* `OpenPgpCard.readPinStatus()` / `FingerprintToken.readPinStatus()`: không còn báo lỗi "Giá trị TLV vượt quá dữ liệu" khi thẻ trả DO C4 dạng thô (không kèm tag). Xem `docs/PIN_STATUS_FIX_2.1.2.md`.
+
+### Thay đổi
+* Sai PIN của applet ML-DSA báo "Xác thực PIN ML-DSA: …" (trước đây "Xác thực PIN: …", trùng với PIN của thẻ).
+
 ## 2.1.1
 
 ### Bảo mật
