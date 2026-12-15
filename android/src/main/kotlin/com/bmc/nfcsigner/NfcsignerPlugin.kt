@@ -231,10 +231,19 @@ class NfcsignerPlugin : FlutterPlugin, MethodCallHandler, ActivityAware, NfcAdap
     }
 
     val once = OnceResult(result)
-    if (isUsbReaderConnected()) {
-      handleUsbRequest(call, once)
-    } else {
-      handleNfcRequest(call, once)
+    try {
+      if (isUsbReaderConnected()) {
+        handleUsbRequest(call, once)
+      } else {
+        handleNfcRequest(call, once)
+      }
+    } catch (e: Exception) {
+      // Không nhả busy thì mọi lệnh thẻ sau đó đều nhận BUSY cho tới khi khởi
+      // động lại ứng dụng.
+      logger.debug("${call.method} lỗi khi bắt đầu: ${e.message}")
+      pending = null
+      once.error("COMMUNICATION_ERROR", "Không bắt đầu được thao tác thẻ: ${e.message}", null)
+      finish()
     }
   }
 

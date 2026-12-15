@@ -1,3 +1,9 @@
+## 2.1.3
+
+### Sửa lỗi
+* Android 14+ (`targetSdk` ≥ 34): không xin được quyền đầu đọc USB (`IllegalArgumentException` về `FLAG_MUTABLE` và Intent ngầm định), nên không đọc chứng thư, không ký được khi ứng dụng chưa có quyền với thiết bị.
+* Android: lỗi khi bắt đầu thao tác thẻ, hoặc Activity bị huỷ trong lúc chờ cấp quyền USB, không còn làm mọi lệnh sau đó báo `BUSY` cho tới khi khởi động lại ứng dụng.
+
 ## 2.1.2
 
 ### Sửa lỗi

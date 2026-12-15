@@ -93,14 +93,20 @@ class ApduTransportHost(
 
         if (usbAttached()) {
             usbOpening = true
-            ensureUsbPermission { granted ->
-                if (granted) {
-                    openUsb(result)
-                } else {
-                    usbOpening = false
-                    result.error("USB_PERMISSION_DENIED",
-                        "Người dùng từ chối quyền truy cập đầu đọc USB.", null)
+            try {
+                ensureUsbPermission { granted ->
+                    if (granted) {
+                        openUsb(result)
+                    } else {
+                        usbOpening = false
+                        result.error("USB_PERMISSION_DENIED",
+                            "Người dùng từ chối quyền truy cập đầu đọc USB.", null)
+                    }
                 }
+            } catch (e: Exception) {
+                logger.debug("Xin quyền USB lỗi: ${e.message}")
+                usbOpening = false
+                result.error("COMMUNICATION_ERROR", "Không xin được quyền USB: ${e.message}", null)
             }
             return
         }
@@ -117,12 +123,18 @@ class ApduTransportHost(
         }
         takePendingOpen()?.error("USER_CANCELED", "Đã thay bằng yêu cầu mới.", null)
         synchronized(this) { pendingOpen = result }
-        adapter.enableReaderMode(
-            act, readerCallback,
-            NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or
-                NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS,
-            null
-        )
+        try {
+            adapter.enableReaderMode(
+                act, readerCallback,
+                NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or
+                    NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS,
+                null
+            )
+        } catch (e: Exception) {
+            logger.debug("Bật đầu đọc NFC lỗi: ${e.message}")
+            takePendingOpen()?.error("COMMUNICATION_ERROR", "Không bật được đầu đọc NFC: ${e.message}", null)
+            return
+        }
         emitPrompt("waiting", task)
     }
 

@@ -47,10 +47,10 @@ class UsbDeviceManager(private val context: Context) {
                             intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                         if (granted && device != null) {
                             usbDevice = device
-                            permissionCallback?.invoke(true)
+                            takePermissionCallback()?.invoke(true)
                         } else {
                             logger.debug("USB permission denied or device not found")
-                            permissionCallback?.invoke(false)
+                            takePermissionCallback()?.invoke(false)
                         }
                     }
                 }
@@ -128,10 +128,26 @@ class UsbDeviceManager(private val context: Context) {
         } else {
             0
         }
-        val permissionIntent = PendingIntent.getBroadcast(
-            context, 0, Intent(usbPermissionAction), flags
-        )
-        usbManager.requestPermission(device, permissionIntent)
+        try {
+            // Cần FLAG_MUTABLE để hệ thống ghi kết quả cấp quyền vào Intent, mà
+            // Android 14+ (targetSdk >= 34) cấm đi kèm Intent ngầm định: phải
+            // chỉ rõ package.
+            val permissionIntent = PendingIntent.getBroadcast(
+                context, 0, Intent(usbPermissionAction).setPackage(context.packageName), flags
+            )
+            usbManager.requestPermission(device, permissionIntent)
+        } catch (e: Exception) {
+            // Nơi gọi tự báo lỗi; giữ callback thì cleanup() sẽ gọi lại nó lần nữa.
+            permissionCallback = null
+            throw e
+        }
+    }
+
+    /** Lấy callback đang chờ ra để mỗi lần xin quyền chỉ trả lời một lần. */
+    private fun takePermissionCallback(): ((Boolean) -> Unit)? {
+        val callback = permissionCallback
+        permissionCallback = null
+        return callback
     }
 
     /**
@@ -404,5 +420,8 @@ class UsbDeviceManager(private val context: Context) {
         } catch (e: Exception) {
             // Receiver might not be registered
         }
+        // Receiver đã gỡ thì kết quả xin quyền không về nữa: báo từ chối để nơi
+        // gọi nhả khoá, nếu không mọi lệnh thẻ sau đó đều nhận BUSY.
+        takePermissionCallback()?.invoke(false)
     }
 }
