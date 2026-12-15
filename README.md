@@ -180,46 +180,6 @@ class _MyCardScreenState extends State<MyCardScreen> {
 * **Android**: log gỡ lỗi chỉ bật khi ứng dụng là bản debuggable và không bao giờ ghi PIN hay dữ liệu đã giải mã.
 * **Giấy phép**: trên Android, plugin dùng iText 7 (AGPL). Ứng dụng phân phối kèm plugin phải tuân thủ AGPL hoặc mua giấy phép thương mại iText.
 
-## 📱 Ký PDF bằng chữ ký từ dịch vụ ngoài (SIM-PKI / MSSP)
-
-Plugin không gọi MSSP. Project gọi API ký số (ví dụ `MSS_Signature` của MSSP Ban Cơ yếu) tự lo việc đó; plugin chỉ chuẩn bị PDF và ghép chữ ký trả về thành PDF đã ký.
-
-Thêm plugin vào project khác:
-
-```yaml
-dependencies:
-  nfcsigner:
-    git: https://github.com/bmctechvn/nfcsigner   # hoặc  path: ../bmc_nfcsigner
-```
-
-```dart
-import 'package:nfcsigner/nfcsigner.dart';
-
-// 1. Chuẩn bị PDF, lấy dữ liệu cần ký.
-final prep = await Nfcsigner.preparePdfSignature(
-  pdfBytes: pdf,
-  reason: 'Phê duyệt',
-  signatureConfig: PdfSignatureConfig(signerName: 'Nguyễn Văn A'),
-);
-final prepared = prep.data!;
-
-// 2. Gọi API ký số (ở project của bạn). DataToBeSigned = DigestInfo SHA-256,
-//    MSS_Format = http://uri.etsi.org/TS102204/v1.1.2#PKCS1.
-final signature   = await goiMssSignature(prepared.dataToBeSigned); // Base64Signature
-final certificate = await goiMssRegistration(phone);               // X509Certificate
-
-// 3. Ghép chữ ký vào PDF.
-final signed = Nfcsigner.completePdfSignature(
-  prepared: prepared,
-  signature: signature,       // byte thô hoặc base64
-  certificate: certificate,   // DER, base64 (kể cả 2 lớp) hoặc PEM
-);
-if (signed.isSuccess) File('signed.pdf').writeAsBytesSync(signed.data!);
-```
-
-* Nếu bước 2 diễn ra ở nơi khác hoặc phải chờ lâu, lưu `prepared.toJson()` và khôi phục bằng `PdfPreparedSignature.fromJson(...)`.
-* `prepared.hash` là SHA-256 thô (32 byte) cho dịch vụ ký chỉ nhận hash.
-* Chữ ký được kiểm tra với certificate trước khi ghi; sai dữ liệu hoặc sai certificate trả lỗi thay vì tạo PDF hỏng.
 
 ## 🔑 Ký bằng USB token qua PKCS#11 (Windows)
 
