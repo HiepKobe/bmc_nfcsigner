@@ -101,8 +101,46 @@ class PdfIncrementalSigner {
     DateTime? signingTime,
     int reservedBytes = defaultReservedBytes,
   }) {
-    final doc = PdfDocument.parse(pdf);
     final time = signingTime ?? DateTime.now();
+    final placeholder = addPlaceholder(
+      pdf: pdf,
+      field: field,
+      time: time,
+      reservedBytes: reservedBytes,
+    );
+    final digestSink = _DigestSink();
+    sha256.startChunkedConversion(digestSink)
+      ..add(Uint8List.sublistView(placeholder.pdf, 0, placeholder.contentsStart))
+      ..add(Uint8List.sublistView(placeholder.pdf, placeholder.contentsEnd))
+      ..close();
+    final digest = digestSink.value.bytes;
+
+    final signedAttrs = CmsSigner.signedAttributes(
+      contentDigest: Uint8List.fromList(digest),
+      signingTime: time,
+    );
+    return PdfPreparedSignature(
+      pdf: placeholder.pdf,
+      contentsOffset: placeholder.contentsStart,
+      reservedBytes: reservedBytes,
+      signedAttributes: signedAttrs,
+    );
+  }
+
+  /// Thêm trường chữ ký vào [pdf] (cập nhật tăng dần), chừa [reservedBytes]
+  /// byte cho CMS và điền /ByteRange. Chưa băm, chưa ký: dùng chung cho
+  /// [prepare] và `PdfSigner` (PAdES, ML-DSA).
+  ///
+  /// Phần được ký là mọi byte trước `contentsStart` (ký tự `<` mở /Contents)
+  /// và từ `contentsEnd` (ngay sau `>`) tới hết file.
+  static ({Uint8List pdf, int contentsStart, int contentsEnd}) addPlaceholder({
+    required Uint8List pdf,
+    required PdfSignatureField field,
+    required DateTime time,
+    required int reservedBytes,
+    String subFilter = 'adbe.pkcs7.detached',
+  }) {
+    final doc = PdfDocument.parse(pdf);
     final pages = doc.pageRefs();
     if (field.pageNumber < 1 || field.pageNumber > pages.length) {
       throw ArgumentError(
@@ -242,7 +280,7 @@ class PdfIncrementalSigner {
     final sigDict = PdfDict({
       'Type': const PdfName('Sig'),
       'Filter': const PdfName('Adobe.PPKLite'),
-      'SubFilter': const PdfName('adbe.pkcs7.detached'),
+      'SubFilter': PdfName(subFilter),
       'ByteRange': PdfRaw(byteRangePlaceholder),
       'Contents': PdfRaw('<${'0' * contentsHexLen}>'),
       'M': PdfWriter.ascii(_pdfDate(time)),
@@ -321,7 +359,7 @@ class PdfIncrementalSigner {
 
     final bytes = out.toBytes();
 
-    // --- ByteRange & băm ----------------------------------------------------
+    // --- ByteRange ----------------------------------------------------
     final sigStart = offsets[sigRef.num]!.$1;
     final contentsStart = _indexOf(bytes, latin1.encode('<${'0' * 16}'), sigStart);
     final contentsEnd = contentsStart + contentsHexLen + 2;
@@ -337,23 +375,7 @@ class PdfIncrementalSigner {
     bytes.setRange(brStart, brStart + byteRangePlaceholder.length,
         latin1.encode(byteRange.padRight(byteRangePlaceholder.length)));
 
-    final digestSink = _DigestSink();
-    sha256.startChunkedConversion(digestSink)
-      ..add(Uint8List.sublistView(bytes, 0, contentsStart))
-      ..add(Uint8List.sublistView(bytes, contentsEnd))
-      ..close();
-    final digest = digestSink.value.bytes;
-
-    final signedAttrs = CmsSigner.signedAttributes(
-      contentDigest: Uint8List.fromList(digest),
-      signingTime: time,
-    );
-    return PdfPreparedSignature(
-      pdf: bytes,
-      contentsOffset: contentsStart,
-      reservedBytes: reservedBytes,
-      signedAttributes: signedAttrs,
-    );
+    return (pdf: bytes, contentsStart: contentsStart, contentsEnd: contentsEnd);
   }
 
   /// Bước 2: ghép chữ ký ([signature], ký trên

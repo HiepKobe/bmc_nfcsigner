@@ -19,6 +19,8 @@ import 'src/openpgp/apdu.dart';
 import 'src/openpgp/card_key.dart' hide EcdsaSignature;
 import 'src/openpgp/fingerprint.dart';
 import 'src/openpgp/openpgp_card.dart';
+import 'src/pdf/pdf_signer.dart';
+import 'src/pqc/pqc_card.dart';
 
 // Xuất các model để người dùng plugin có thể truy cập dễ dàng
 export 'models/service_result.dart';
@@ -45,6 +47,17 @@ export 'src/openpgp/key_wrap.dart'
     show KeyWrap, KeyWrapAlgorithm, ParsedWrappedKey;
 export 'src/openpgp/openpgp_card.dart';
 export 'src/openpgp/transport_factory.dart';
+
+// Ký hậu lượng tử ML-DSA (FIPS 204) bằng applet PQC trong firmware S-USB Pro.
+export 'src/pqc/mldsa.dart';
+export 'src/pqc/pqc_card.dart';
+
+// Ký PDF PAdES: lai RSA/ECC + ML-DSA, thuần ML-DSA (RFC 9882), và kiểm chữ ký.
+export 'src/pdf/pdf_document.dart' show PdfFormatException;
+export 'src/pdf/pdf_signer.dart';
+
+// Chứng thư X.509 với khoá RSA, EC và ML-DSA (RFC 9881).
+export 'src/x509/x509_certificate.dart' show X509Certificate;
 
 part 'src/fingerprint_token.dart';
 /// Enum định nghĩa vai trò của khóa trên thẻ.
@@ -670,18 +683,8 @@ class Nfcsigner {
   static Future<PdfSignatureField> _signatureField(
       PdfSignatureConfig config, String reason, String location, DateTime signDate) async {
     // Cùng kiểu hiển thị với ký HSM: tên, "Ngày:", "Email:", "Location:".
-    final appearance = await SignatureAppearanceRenderer.render(
-      width: config.width,
-      height: config.height,
-      signatureImage: config.signatureImage,
-      imageWidth: config.signatureImageWidth,
-      imageHeight: config.signatureImageHeight,
-      imageOnly: config.isImageOnly,
-      signerName: config.signerName,
-      signDate: signDate,
-      contact: config.contact,
-      location: location,
-    );
+    final appearance = await SignatureAppearanceRenderer.renderConfig(config,
+        signDate: signDate, location: location);
     return PdfSignatureField(
       pageNumber: config.pageNumber,
       x: config.x,
@@ -1110,6 +1113,109 @@ class Nfcsigner {
         task: CardTask.signXml,
         readerHint: readerHint,
       );
+
+  // ─── Ký hậu lượng tử ML-DSA (S-USB Pro) ─────────────────────────
+  //
+  // Khoá ML-DSA nằm trong firmware S-USB Pro (applet PQC), tách khỏi khoá và
+  // PIN / vân tay của applet OpenPGP. Cần nhiều thao tác hơn (ký dữ liệu bất
+  // kỳ, đổi PIN, đăng ký ngón, nạp chứng thư) thì dùng PqcCard.
+
+  /// Đọc trạng thái applet ML-DSA (không cần PIN): đã có khoá chưa, chế độ
+  /// mở khoá, đã đăng ký ngón chưa, số lần thử còn lại.
+  static Future<ServiceResult<PqcStatus>> getMlDsaStatus({String? readerHint}) =>
+      _pqcGuard(() async {
+        final card = await PqcCard.connect(task: CardTask.readKey, readerHint: readerHint);
+        try {
+          return await card.readStatus();
+        } finally {
+          await card.close();
+        }
+      });
+
+  /// Ký PDF **lai** bằng S-USB Pro: chữ ký RSA/ECC của thẻ (trình đọc PDF
+  /// hiện nay kiểm được) kèm chữ ký ML-DSA gắn chặt vào nó.
+  ///
+  /// Không truyền [pin]: hai lần chạm vân tay (khoá trên thẻ, rồi khoá
+  /// ML-DSA), [onFingerprint] nhận lời nhắc trước mỗi lần. Hai applet có PIN
+  /// và ngón đăng ký **riêng**: [pin] dùng cho cả hai, [mlDsaPin] là PIN của
+  /// applet ML-DSA nếu khác (hoặc khi chỉ muốn ký phần ML-DSA bằng PIN).
+  ///
+  /// [openPgpAid]: applet OpenPGP giữ khoá RSA/ECC, mặc định là applet vân
+  /// tay. [mlDsaCertificate] (DER): đính kèm chứng thư ML-DSA; bỏ trống thì
+  /// lấy chứng thư trong thiết bị nếu có.
+  static Future<ServiceResult<Uint8List>> signPdfHybridMlDsa({
+    required Uint8List pdfBytes,
+    String reason = 'Ký duyệt!',
+    String location = '',
+    PdfSignatureConfig? signatureConfig,
+    FingerprintPromptCallback? onFingerprint,
+    String? pin,
+    String? mlDsaPin,
+    String openPgpAid = OpenPgpCard.bmcFingerprintAid,
+    Uint8List? mlDsaCertificate,
+    List<Uint8List> chain = const [],
+    String? readerHint,
+  }) =>
+      _pqcGuard(() => PdfSigner.signWithSUsbPro(
+            pdf: pdfBytes,
+            info: PdfSignatureInfo(
+              reason: reason,
+              location: location,
+              appearance: signatureConfig ?? const PdfSignatureConfig(),
+            ),
+            pin: pin,
+            mlDsaPin: mlDsaPin,
+            openPgpAid: openPgpAid,
+            mlDsaCertificate: mlDsaCertificate,
+            chain: chain,
+            readerHint: readerHint,
+            onFingerprint: onFingerprint,
+          ));
+
+  /// Ký PDF bằng **chỉ ML-DSA** (RFC 9882) với S-USB Pro. Một lần chạm vân
+  /// tay, hoặc [pin] của applet ML-DSA.
+  ///
+  /// [certificate]: chứng thư X.509 ML-DSA (DER) của khoá trong thiết bị; bỏ
+  /// trống thì đọc từ thiết bị. Adobe Reader và các trình đọc phổ biến chưa
+  /// kiểm được loại chữ ký này: cần tương thích thì dùng [signPdfHybridMlDsa].
+  static Future<ServiceResult<Uint8List>> signPdfWithMlDsa({
+    required Uint8List pdfBytes,
+    String reason = 'Ký duyệt!',
+    String location = '',
+    PdfSignatureConfig? signatureConfig,
+    FingerprintPromptCallback? onFingerprint,
+    String? pin,
+    Uint8List? certificate,
+    List<Uint8List> chain = const [],
+    String? readerHint,
+  }) =>
+      _pqcGuard(() => PdfSigner.signMlDsaWithSUsbPro(
+            pdf: pdfBytes,
+            info: PdfSignatureInfo(
+              reason: reason,
+              location: location,
+              appearance: signatureConfig ?? const PdfSignatureConfig(),
+            ),
+            pin: pin,
+            certificate: certificate,
+            chain: chain,
+            readerHint: readerHint,
+            onFingerprint: onFingerprint,
+          ));
+
+  static Future<ServiceResult<T>> _pqcGuard<T>(Future<T> Function() body) async {
+    try {
+      return ServiceResult.success(await body());
+    } on PgpCardException catch (e) {
+      return ServiceResult.fromPgpCardException(e);
+    } on FormatException catch (e) {
+      // Chứng thư truyền vào không đọc được.
+      return ServiceResult.failure(
+          status: CardStatus.invalidParameters, message: e.message);
+    } catch (e) {
+      return _pdfError(e);
+    }
+  }
 
   static Future<ServiceResult<T>> _pkcs11Guard<T>(Future<T> Function() body) async {
     try {

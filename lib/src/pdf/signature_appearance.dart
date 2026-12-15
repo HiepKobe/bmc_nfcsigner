@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
+import '../../models/pdf_signature_config.dart';
 import 'pdf_incremental_signer.dart';
 
 /// Vẽ hình hiển thị của chữ ký thành ảnh raster để nhúng vào PDF — cùng kiểu
@@ -35,6 +36,25 @@ class SignatureAppearanceRenderer {
     return '${two(d.day)}/${two(d.month)}/${d.year} '
         '${two(d.hour)}:${two(d.minute)}:${two(d.second)}';
   }
+
+  /// [render] theo cấu hình [config] của người gọi.
+  static Future<PdfAppearanceImage> renderConfig(
+    PdfSignatureConfig config, {
+    required DateTime signDate,
+    String? location,
+  }) =>
+      render(
+        width: config.width,
+        height: config.height,
+        signatureImage: config.signatureImage,
+        imageWidth: config.signatureImageWidth,
+        imageHeight: config.signatureImageHeight,
+        imageOnly: config.isImageOnly,
+        signerName: config.signerName,
+        signDate: signDate,
+        contact: config.contact,
+        location: location,
+      );
 
   static Future<PdfAppearanceImage> render({
     required double width,

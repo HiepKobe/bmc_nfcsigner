@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:nfcsigner/nfcsigner.dart';
 import 'fingerprint_page.dart';
+import 'mldsa_page.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart';
@@ -576,6 +577,13 @@ class _HomePageState extends State<HomePage> {
             icon: const Icon(Icons.fingerprint),
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const FingerprintPage()),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Ký PDF hậu lượng tử ML-DSA (S-USB Pro)',
+            icon: const Icon(Icons.enhanced_encryption),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const MlDsaPage()),
             ),
           ),
         ],

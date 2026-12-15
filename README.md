@@ -167,6 +167,7 @@ class _MyCardScreenState extends State<MyCardScreen> {
 | `CardReaderState` | ✅ | `attached` | — | `attached` | `attached` |
 | USB token qua PKCS#11 (`pkcs11*`, `signPdfWithPkcs11`, `signXmlWithPkcs11`, `Pkcs11Session`) | — | — | — | ✅ | — |
 | USB token vân tay S-USB Pro (`FingerprintToken`, `signPdfWithFingerprint`, `signXmlWithFingerprint`) | ✅ | ✅ (iOS 16+) | ✅ | ✅ | ✅ |
+| Ký hậu lượng tử ML-DSA S-USB Pro (`signPdfHybridMlDsa`, `signPdfWithMlDsa`, `PqcCard`), cắm USB | ✅ | ✅ (iOS 16+) | ✅ | ✅ | ✅ |
 | `OpenPgpCard` (RSA + ECC, wrap/unwrap) | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 "—" nghĩa là chưa hỗ trợ: hàm trả `CardStatus.operationNotSupported`, không bao giờ giả vờ thành công.
@@ -288,6 +289,20 @@ try {
 * Vân tay chỉ dùng được khi cắm S-USB qua USB (cảm biến nằm trên S-USB); qua NFC hãy truyền `pin:`.
 * iOS: thêm `F0424D435047` vào `com.apple.developer.nfc.readersession.iso7816.select-identifiers`. macOS/iOS USB: entitlement `com.apple.security.smartcard`. Linux: `pcscd`.
 
+## 🛡 Ký PDF hậu lượng tử ML-DSA (S-USB Pro)
+
+Firmware S-USB Pro có thêm khoá **ML-DSA** (FIPS 204). Ký lai thêm chữ ký ML-DSA vào chữ ký RSA/ECC thông thường, nên trình đọc PDF hiện nay vẫn kiểm được phần RSA/ECC. Hướng dẫn đầy đủ: [`docs/MLDSA_PDF_INTEGRATION.md`](docs/MLDSA_PDF_INTEGRATION.md).
+
+```dart
+final r = await Nfcsigner.signPdfHybridMlDsa(
+  pdfBytes: pdf,
+  signatureConfig: PdfSignatureConfig(signerName: 'Nguyễn Văn A'),
+  onFingerprint: (p) => showBanner(p.message), // hai lần chạm; hoặc truyền pin:
+);
+final check = PdfSignatureVerifier.verify(r.data!).single;
+print(check.hybridValid); // cả RSA/ECC và ML-DSA đều đúng
+```
+
 ## 📚 API Chi tiết
 
 ### Lớp chính
@@ -301,6 +316,7 @@ try {
 * `Future<ServiceResult<Uint8List>> decryptData(...)`
 * `Future<ServiceResult<Uint8List>> signPdf(...)`
 * `Future<ServiceResult<String>> signXml(...)`
+* `Future<ServiceResult<Uint8List>> signPdfHybridMlDsa(...)`, `signPdfWithMlDsa(...)`, `getMlDsaStatus(...)` (S-USB Pro)
 * `CardSessionApi.open(...)`, `CardSessionApi.getPinRetryCounter(...)`
 * `pkcs11ListCertificates(...)`, `pkcs11GetTokenInfo(...)`, `pkcs11Sign(...)`, `pkcs11Decrypt(...)`, `signPdfWithPkcs11(...)`, `signXmlWithPkcs11(...)`, `pkcs11OpenSession(...)`, `pkcs11RunInSession(...)` (Windows)
 

@@ -20,6 +20,12 @@
 * Nền tảng chưa hỗ trợ một hàm trả `CardStatus.operationNotSupported` thay vì `unknownError`.
 
 ### Tính năng
+* **Ký PDF hậu lượng tử ML-DSA (FIPS 204) bằng S-USB Pro** — mang từ `nfcsigner` 3.5.1:
+  * Hàm một lần, trả `ServiceResult`: `Nfcsigner.signPdfHybridMlDsa` (ký lai RSA/ECC + ML-DSA), `Nfcsigner.signPdfWithMlDsa` (thuần ML-DSA, RFC 9882), `Nfcsigner.getMlDsaStatus`. Có hình hiển thị qua `PdfSignatureConfig` (bản gốc chưa có); `mlDsaPin` cho trường hợp hai applet khác PIN.
+  * `PdfSignatureVerifier`: kiểm chữ ký PDF (RSA, ECDSA, ML-DSA, lai), phát hiện phần ML-DSA bị gỡ.
+  * `PqcCard`: ký dữ liệu bất kỳ, PIN, vân tay, chứng thư của applet ML-DSA. `MlDsa.verify`, `MlDsaPublicKey`, `PdfSigner`, `X509Certificate` (RSA, EC, ML-DSA).
+  * Định dạng chữ ký không đổi so với `nfcsigner`: file ký ở bản này kiểm được ở bản kia và ngược lại.
+  * Hướng dẫn: `docs/MLDSA_PDF_INTEGRATION.md`. Example: biểu tượng ổ khoá trên thanh tiêu đề.
 * **USB token vân tay (S-USB Pro, applet BMC `F0424D435047`)** — mang từ `nfcsigner` 3.1:
   * `FingerprintToken` (trả `ServiceResult`): trạng thái vân tay, đăng ký / xoá vân tay (PIN người dùng), chính sách mở khoá `pinOnly` / `pinOrFinger` / `fingerOnly`, xoá mọi vân tay, ghép cặp với S-USB (PIN quản trị); ký DigestInfo / PDF / XML bằng vân tay, hoặc bằng PIN khi vân tay bị khoá / không có cảm biến. Lời nhắc chạm cảm biến qua `onFingerprint`.
   * Hàm một lần: `Nfcsigner.getFingerprintStatus`, `fingerprintSign`, `signPdfWithFingerprint`, `signXmlWithFingerprint`.
