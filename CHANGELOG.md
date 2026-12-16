@@ -1,3 +1,8 @@
+## 2.1.4
+
+### Sửa lỗi
+* iOS/macOS: đọc được khoá công khai, chứng thư và ký bằng khoá ML-DSA của S-USB Pro qua USB. Applet ML-DSA trả khối 257 byte dữ liệu kèm `61xx`, vừa đầy một đoạn tunnel (259 byte); lớp native tưởng phản hồi còn dở, đọc tiếp và dán cả `61xx` vào dữ liệu. Nay đoạn đầy kết thúc bằng `61xx` hoặc `9000` được coi là phản hồi trọn vẹn.
+
 ## 2.1.3
 
 ### Sửa lỗi

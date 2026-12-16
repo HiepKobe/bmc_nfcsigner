@@ -472,7 +472,7 @@ private class MacUsbCardManager {
             let firstChunk = Data(response.dropLast(2))
             let maxChunkSize = 259
             
-            if firstChunk.count < maxChunkSize {
+            if firstChunk.count < maxChunkSize || Self.endsWithCardStatus(firstChunk) {
                 self.parseTunnelCardResponse(firstChunk, completion: completion)
             } else {
                 self.readRemainingChunks(card: card, accumulated: firstChunk, maxChunkSize: maxChunkSize, completion: completion)
@@ -509,7 +509,7 @@ private class MacUsbCardManager {
             var total = accumulated
             total.append(chunk)
             
-            if chunk.count < maxChunkSize {
+            if chunk.count < maxChunkSize || Self.endsWithCardStatus(chunk) {
                 self.parseTunnelCardResponse(total, completion: completion)
             } else {
                 self.readRemainingChunks(card: card, accumulated: total, maxChunkSize: maxChunkSize, completion: completion)
@@ -517,6 +517,21 @@ private class MacUsbCardManager {
         }
     }
     
+
+    /// A full-size tunnel chunk (259 bytes) that ends in `61xx` or `9000` is a complete
+    /// answer, not a piece of one. The PQC applet in the MCU fills the tunnel buffer
+    /// exactly (257 data bytes + `61xx`) and expects GET RESPONSE next; reading on with
+    /// P2=01 instead glued the pieces together with every `61xx` left inside the data,
+    /// which broke the ML-DSA public key, certificate and signature. The card itself
+    /// never fills a chunk (at most 256 data bytes + SW), so P2=01 stays only for a
+    /// firmware that sends raw pieces.
+    private static func endsWithCardStatus(_ chunk: Data) -> Bool {
+        guard chunk.count >= 2 else { return false }
+        let sw1 = chunk[chunk.count - 2]
+        let sw2 = chunk[chunk.count - 1]
+        return sw1 == 0x61 || (sw1 == 0x90 && sw2 == 0x00)
+    }
+
     private func parseTunnelCardResponse(_ cardResponse: Data, completion: @escaping (Data, UInt8, UInt8, Error?) -> Void) {
         guard cardResponse.count >= 2 else {
             completion(Data(), 0, 0, NSError(domain: "MacUsbCardManager", code: 2,
