@@ -1,5 +1,5 @@
 import 'package:flutter/services.dart';
-import '../src/openpgp/apdu.dart' show FingerprintFailure, PgpCardException;
+import '../src/openpgp/apdu.dart' show FingerprintEnrollStop, FingerprintFailure, PgpCardException;
 import 'card_status.dart';
 
 /// Một lớp toàn diện để đóng gói kết quả từ các thao tác với thẻ thông minh.
@@ -28,6 +28,9 @@ class ServiceResult<T> {
   /// không khớp.
   final int? retriesLeft;
 
+  /// Đăng ký vân tay dừng ở bước nào, xem [PgpCardException.enrollStop].
+  final FingerprintEnrollStop? enrollStop;
+
   /// Getter tiện lợi để kiểm tra thao tác có thành công hay không.
   bool get isSuccess => status == CardStatus.ok;
 
@@ -37,7 +40,8 @@ class ServiceResult<T> {
         sw1 = 0x90,
         sw2 = 0x00,
         fingerprintFailure = null,
-        retriesLeft = null;
+        retriesLeft = null,
+        enrollStop = null;
 
   /// Constructor cho trường hợp thất bại.
   ServiceResult.failure({
@@ -47,6 +51,7 @@ class ServiceResult<T> {
     this.sw2,
     this.fingerprintFailure,
     this.retriesLeft,
+    this.enrollStop,
   }) : data = null;
 
   /// Chuyển lỗi của API OpenPGP ([PgpCardException]) sang [ServiceResult].
@@ -58,6 +63,7 @@ class ServiceResult<T> {
         sw2: e.sw == null ? null : e.sw! & 0xFF,
         fingerprintFailure: e.fingerprint,
         retriesLeft: e.retriesLeft,
+        enrollStop: e.enrollStop,
       );
 
   /// Factory constructor để tạo một `ServiceResult` từ một `PlatformException`.

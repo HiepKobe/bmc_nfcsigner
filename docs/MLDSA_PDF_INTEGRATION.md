@@ -247,7 +247,8 @@ try {
 
 **Đăng ký ngón tay:** người dùng chạm 5 lần (4 mẫu và 1 xác nhận) nhưng `onFingerprint` chỉ được gọi **một
 lần** lúc bắt đầu. Giao diện cần tự nhắc nhấc và đặt lại ngón cho tới khi hàm trả về. Ngón cũ bị xoá ngay
-khi bắt đầu.
+khi bắt đầu. Khi hỏng, `e.enrollStop` cho biết dừng ở bước nào (`stage`, `sample`) và mã lỗi cảm biến
+(`sensorCode`, `null` với firmware cũ); không cần tách từ `e.message`.
 
 Có sẵn nguồn khoá khác (HSM…) thì dùng `PdfSigner.sign` / `PdfSigner.signMlDsa` với hàm ký tự cung cấp.
 

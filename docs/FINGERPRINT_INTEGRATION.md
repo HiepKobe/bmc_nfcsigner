@@ -172,14 +172,16 @@ await card.changePin(oldPin, newPin);
 ```
 
 Hoặc kết nối thẳng: `OpenPgpCard.connect(aid: OpenPgpCard.bmcFingerprintAid, onFingerprint: …)`.
-Hàm ném `PgpCardException` (có `.fingerprint`, `.retriesLeft`, `.sw`).
+Hàm ném `PgpCardException` (có `.fingerprint`, `.retriesLeft`, `.sw`, `.enrollStop`).
 
 ## 6. Xử lý lỗi
 
-`ServiceResult` có thêm hai trường:
+`ServiceResult` có thêm ba trường:
 
 - `fingerprintFailure` — `FingerprintFailure?`, khác `null` khi lỗi đến từ vân tay;
-- `retriesLeft` — số lần thử còn lại (vân tay hoặc PIN).
+- `retriesLeft` — số lần thử còn lại (vân tay hoặc PIN);
+- `enrollStop` — `FingerprintEnrollStop?`, đăng ký vân tay dừng ở đâu: `stage` (`captureSample`, `confirm`…) và
+  `sample`. `sensorCode` là `null` vì applet này không gửi mã cảm biến.
 
 | `fingerprintFailure` | Khi nào | Nên làm |
 |---|---|---|

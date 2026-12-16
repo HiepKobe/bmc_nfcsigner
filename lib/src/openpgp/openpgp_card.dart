@@ -861,7 +861,11 @@ class OpenPgpCard {
             if (++attempts >= attemptsPerTouch) {
               throw PgpCardException(CardStatus.communicationError,
                   'Không đọc được vân tay ở mẫu $sample (${_sensorText(resp.sw)})',
-                  sw: resp.sw, fingerprint: FingerprintFailure.sensorError);
+                  sw: resp.sw,
+                  fingerprint: FingerprintFailure.sensorError,
+                  enrollStop: FingerprintEnrollStop(
+                      FingerprintEnrollStage.captureSample,
+                      sample: sample));
             }
             onFingerprint?.call(FingerprintPrompt(FingerprintStep.retrySample,
                 sample: sample, samples: samples));
@@ -885,7 +889,10 @@ class OpenPgpCard {
             throw resp.sw == 0x6982
                 ? const PgpCardException(CardStatus.authError,
                     'Lần chạm xác nhận không khớp ngón vừa đăng ký',
-                    sw: 0x6982, fingerprint: FingerprintFailure.noMatch)
+                    sw: 0x6982,
+                    fingerprint: FingerprintFailure.noMatch,
+                    enrollStop:
+                        FingerprintEnrollStop(FingerprintEnrollStage.confirm))
                 : _enrollError(resp.sw);
           }
         }

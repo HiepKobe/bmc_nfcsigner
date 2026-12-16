@@ -347,9 +347,24 @@ void main() {
     fake.enrollSw = 0x6A80;
     await expectLater(
         card.enrollFingerprint(pin: '123456'),
-        throwsA(isA<PgpCardException>().having(
-            (e) => e.fingerprint, 'fp', FingerprintFailure.sensorError)));
+        throwsA(isA<PgpCardException>()
+            .having((e) => e.fingerprint, 'fp', FingerprintFailure.sensorError)
+            // firmware cũ: không có 3 byte chẩn đoán, 6A80 đủ để biết bước
+            .having((e) => e.enrollStop?.stage, 'stage',
+                FingerprintEnrollStage.confirm)
+            .having((e) => e.enrollStop?.sensorCode, 'sensor', isNull)));
     expect(fake.hasElevatedRights, isFalse);
+    // log thật 16/12/2026: dừng ở xác nhận, mã cảm biến 0x00
+    fake.enrollDiag = const [0x60, 0x00, 0x00];
+    await expectLater(
+        card.enrollFingerprint(pin: '123456'),
+        throwsA(isA<PgpCardException>()
+            .having((e) => e.enrollStop?.stage, 'stage',
+                FingerprintEnrollStage.confirm)
+            .having((e) => e.enrollStop?.sample, 'sample', isNull)
+            .having((e) => e.enrollStop?.sensorCode, 'sensor', 0)
+            .having((e) => e.message, 'message',
+                endsWith('[dừng ở: chạm xác nhận; mã cảm biến 0x00]'))));
     // firmware mới: lỗi kèm [bước, mã cảm biến, bị huỷ]
     fake.enrollSw = 0x6F05;
     fake.enrollDiag = const [0x21, 0x26, 0x00];
@@ -357,6 +372,10 @@ void main() {
         card.enrollFingerprint(pin: '123456'),
         throwsA(isA<PgpCardException>()
             .having((e) => e.sw, 'sw', 0x6F05)
+            .having((e) => e.enrollStop?.stage, 'stage',
+                FingerprintEnrollStage.captureSample)
+            .having((e) => e.enrollStop?.sample, 'sample', 1)
+            .having((e) => e.enrollStop?.sensorCode, 'sensor', 0x26)
             .having((e) => e.message, 'message',
                 allOf(contains('lấy mẫu lần 1'), contains('0x26')))));
     fake.enrollDiag = const [];

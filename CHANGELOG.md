@@ -1,3 +1,8 @@
+## Chưa phát hành
+
+### Thêm mới
+* Đăng ký vân tay hỏng: `PgpCardException.enrollStop` và `ServiceResult.enrollStop` (`FingerprintEnrollStop`) cho biết dừng ở bước nào, mẫu thứ mấy và mã lỗi cảm biến (ML-DSA). Câu thông báo giữ nguyên.
+
 ## 2.1.4
 
 ### Sửa lỗi

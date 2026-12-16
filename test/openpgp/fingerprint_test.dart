@@ -225,7 +225,11 @@ void main() {
         ..touches.addAll([FakeTouch.lowQuality, FakeTouch.lowQuality, FakeTouch.lowQuality]);
       final pgp = await open(card(fp: fp));
       await expectLater(pgp.enrollFingerprint(pin: '123456'),
-          throwsFinger(FingerprintFailure.sensorError));
+          throwsA(isA<PgpCardException>()
+              .having((e) => e.fingerprint, 'fp', FingerprintFailure.sensorError)
+              .having((e) => e.enrollStop?.stage, 'stage',
+                  FingerprintEnrollStage.captureSample)
+              .having((e) => e.enrollStop?.sample, 'sample', 1)));
       await pgp.close();
     });
 

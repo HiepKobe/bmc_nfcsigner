@@ -101,6 +101,20 @@ void main() {
       expect(c.closed, isTrue);
     });
 
+    test('xác nhận không khớp: ServiceResult.enrollStop báo bước dừng', () async {
+      final c = await fakeToken(rsaKey, enrolled: false);
+      c.fingerprint!.touches.addAll([
+        for (var i = 0; i < 4; i++) FakeTouch.match,
+        for (var i = 0; i < 3; i++) FakeTouch.noMatch,
+      ]);
+      final t = await open(c);
+      final r = await t.enroll(pin: '123456');
+      expect(r.fingerprintFailure, FingerprintFailure.noMatch);
+      expect(r.enrollStop?.stage, FingerprintEnrollStage.confirm);
+      expect(r.enrollStop?.sensorCode, isNull);
+      await t.close();
+    });
+
     test('trạng thái, đăng ký, đặt chính sách, xoá', () async {
       final c = await fakeToken(rsaKey, enrolled: false);
       final prompts = <FingerprintPrompt>[];

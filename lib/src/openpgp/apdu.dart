@@ -85,6 +85,81 @@ enum FingerprintFailure {
   noSensor,
 }
 
+/// Bước của phiên đăng ký vân tay, xem [FingerprintEnrollStop].
+enum FingerprintEnrollStage {
+  /// Chờ chạm để lấy mẫu [FingerprintEnrollStop.sample].
+  captureSample,
+
+  /// Xử lý ảnh của mẫu [FingerprintEnrollStop.sample].
+  convertSample,
+
+  /// Ghép các mẫu thành một ngón.
+  mergeSamples,
+
+  /// Lưu ngón vào cảm biến.
+  storeTemplate,
+
+  /// Lần chạm cuối, so với ngón vừa lấy mẫu.
+  confirm,
+
+  /// Firmware báo bước mà thư viện chưa biết, xem
+  /// [FingerprintEnrollStop.rawStep].
+  unknown,
+}
+
+/// Phiên đăng ký vân tay dừng ở đâu ([PgpCardException.enrollStop]).
+class FingerprintEnrollStop {
+  final FingerprintEnrollStage stage;
+
+  /// Mẫu bị lỗi (từ 1) ở [FingerprintEnrollStage.captureSample] và
+  /// [FingerprintEnrollStage.convertSample]; `null` với các bước khác.
+  final int? sample;
+
+  /// Mã lỗi cảm biến do firmware gửi kèm, đúng như nhận được; `null` khi
+  /// firmware không gửi (applet OpenPGP vân tay, firmware ML-DSA cũ).
+  final int? sensorCode;
+
+  /// Byte bước gốc của firmware, `null` khi thư viện tự suy ra bước.
+  final int? rawStep;
+
+  /// Firmware báo máy chủ (host) đã huỷ lệnh.
+  final bool hostCancelled;
+
+  const FingerprintEnrollStop(this.stage,
+      {this.sample, this.sensorCode, this.rawStep, this.hostCancelled = false});
+
+  /// 3 byte `[bước, mã lỗi cảm biến, bị huỷ]` firmware ML-DSA gửi kèm lỗi
+  /// đăng ký; `null` nếu [data] không phải dạng này.
+  static FingerprintEnrollStop? parse(Uint8List data) {
+    if (data.length != 3) return null;
+    final step = data[0];
+    final stage = switch (step >> 4) {
+      2 => FingerprintEnrollStage.captureSample,
+      3 => FingerprintEnrollStage.convertSample,
+      4 => FingerprintEnrollStage.mergeSamples,
+      5 => FingerprintEnrollStage.storeTemplate,
+      6 => FingerprintEnrollStage.confirm,
+      _ => FingerprintEnrollStage.unknown,
+    };
+    return FingerprintEnrollStop(stage,
+        sample: switch (stage) {
+          FingerprintEnrollStage.captureSample ||
+          FingerprintEnrollStage.convertSample =>
+            step & 0x0F,
+          _ => null,
+        },
+        sensorCode: data[1],
+        rawStep: step,
+        hostCancelled: data[2] != 0);
+  }
+
+  @override
+  String toString() => 'FingerprintEnrollStop(${stage.name}'
+      '${sample == null ? '' : ', sample=$sample'}'
+      '${sensorCode == null ? '' : ', sensor=0x${sensorCode!.toRadixString(16).padLeft(2, '0')}'}'
+      '${hostCancelled ? ', hostCancelled' : ''})';
+}
+
 class PgpCardException implements Exception {
   final CardStatus status;
   final String message;
@@ -98,8 +173,12 @@ class PgpCardException implements Exception {
   /// Số lần thử PIN còn lại, khi lỗi là sai PIN.
   final int? retriesLeft;
 
+  /// Đăng ký vân tay dừng ở bước nào; `null` khi không biết bước hoặc lỗi
+  /// không đến từ việc đăng ký.
+  final FingerprintEnrollStop? enrollStop;
+
   const PgpCardException(this.status, this.message,
-      {this.sw, this.retriesLeft, this.fingerprint});
+      {this.sw, this.retriesLeft, this.fingerprint, this.enrollStop});
 
   /// Ánh xạ SW của thẻ OpenPGP sang lỗi có nghĩa.
   factory PgpCardException.fromSw(int sw, String operation) {

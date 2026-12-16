@@ -40,7 +40,13 @@ export 'src/pdf/pdf_incremental_signer.dart' show PdfPreparedSignature, PdfSigna
 // API OpenPGP (RSA + ECC, ký / wrap / unwrap) và USB token vân tay (S-USB Pro).
 // EcdsaSignature lấy từ src/public_key.dart (cùng hàm rawToDer / derToRaw).
 export 'src/openpgp/apdu.dart'
-    show ApduTransport, ApduResponse, PgpCardException, FingerprintFailure;
+    show
+        ApduTransport,
+        ApduResponse,
+        PgpCardException,
+        FingerprintFailure,
+        FingerprintEnrollStage,
+        FingerprintEnrollStop;
 export 'src/openpgp/fingerprint.dart';
 export 'src/openpgp/card_key.dart' hide EcdsaSignature;
 export 'src/openpgp/key_wrap.dart'
@@ -664,7 +670,8 @@ class Nfcsigner {
       sw1: r.sw1,
       sw2: r.sw2,
       fingerprintFailure: r.fingerprintFailure,
-      retriesLeft: r.retriesLeft);
+      retriesLeft: r.retriesLeft,
+      enrollStop: r.enrollStop);
 
   /// Cấu hình gửi xuống lớp native (Android: iText, Windows: PoDoFo): ảnh chữ
   /// ký đã cắt viền trong suốt / trắng và cờ "Chỉ hình ảnh" đã xác định, để

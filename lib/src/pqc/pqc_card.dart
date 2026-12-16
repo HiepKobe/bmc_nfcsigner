@@ -700,7 +700,9 @@ class PqcCard {
               samples: 4));
           final r = await _send(Apdu.build(0x80, 0xE1, 0x00, 0x00));
           if (r.isOk) return;
-          final where = _enrollDiagnostics(r.data);
+          // Firmware mới gửi kèm 3 byte chẩn đoán (docs/PROTOCOL.md của
+          // s_usb_pro_pqc).
+          final stop = FingerprintEnrollStop.parse(r.data);
           throw PgpCardException(
               r.sw == 0x6F00
                   ? CardStatus.unknownError
@@ -713,31 +715,37 @@ class PqcCard {
                     _ => 'Đăng ký vân tay: cảm biến không đọc được ngón '
                         '(SW=${swHex(r.sw)})',
                   } +
-                  where,
+                  (stop == null ? '' : _enrollStopText(stop)),
               sw: r.sw,
               fingerprint: r.sw == 0x6F00
                   ? FingerprintFailure.noSensor
-                  : FingerprintFailure.sensorError);
+                  : FingerprintFailure.sensorError,
+              // 6A80 chỉ có ở lần chạm xác nhận, kể cả firmware cũ.
+              enrollStop: stop ??
+                  (r.sw == 0x6A80
+                      ? const FingerprintEnrollStop(
+                          FingerprintEnrollStage.confirm)
+                      : null));
         });
         return _status();
       });
 
-  /// Firmware mới gửi kèm lỗi đăng ký 3 byte `[bước, mã lỗi cảm biến, bị huỷ]`
-  /// (docs/PROTOCOL.md của s_usb_pro_pqc); đưa vào thông báo để dễ dò lỗi.
-  static String _enrollDiagnostics(Uint8List data) {
-    if (data.length != 3) return '';
-    final step = data[0], n = step & 0x0F;
-    final at = switch (step >> 4) {
-      2 => 'chờ chạm lấy mẫu lần $n',
-      3 => 'tạo mẫu lần $n',
-      4 => 'ghép mẫu',
-      5 => 'lưu mẫu',
-      6 => 'chạm xác nhận',
-      _ => 'bước 0x${step.toRadixString(16)}',
+  /// Phần thông báo của [stop]. Giữ nguyên câu chữ: có ứng dụng đang tách bước
+  /// dừng từ đây, từ trước khi có [PgpCardException.enrollStop].
+  static String _enrollStopText(FingerprintEnrollStop stop) {
+    final at = switch (stop.stage) {
+      FingerprintEnrollStage.captureSample =>
+        'chờ chạm lấy mẫu lần ${stop.sample}',
+      FingerprintEnrollStage.convertSample => 'tạo mẫu lần ${stop.sample}',
+      FingerprintEnrollStage.mergeSamples => 'ghép mẫu',
+      FingerprintEnrollStage.storeTemplate => 'lưu mẫu',
+      FingerprintEnrollStage.confirm => 'chạm xác nhận',
+      FingerprintEnrollStage.unknown =>
+        'bước 0x${stop.rawStep!.toRadixString(16)}',
     };
     return ' [dừng ở: $at; mã cảm biến 0x'
-        '${data[1].toRadixString(16).padLeft(2, '0')}'
-        '${data[2] != 0 ? '; host huỷ' : ''}]';
+        '${stop.sensorCode!.toRadixString(16).padLeft(2, '0')}'
+        '${stop.hostCancelled ? '; host huỷ' : ''}]';
   }
 
   /// Xoá ngón tay đã đăng ký, cần PIN người dùng.
